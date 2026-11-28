@@ -112,7 +112,10 @@ A source is auto-classified by URL shape when added
   request error) is logged on its first failure only, reported once - journal
   and dashboard log - after `FEED_DEAD_AFTER_SCANS` failures in a row, then
   polled hourly and silently until it answers, which is reported too
-  (`RedditPoller._listing_failed`).
+  (`RedditPoller._listing_failed`). The failure counts are saved in
+  `data/reddit_state.json` with `next_listing` (no extra write: the file
+  is saved after every request anyway), so a restart doesn't report a
+  dead subreddit's first failure or its death again.
 
 ## Source trust: reporting or opinion (`source_manager.py`)
 
