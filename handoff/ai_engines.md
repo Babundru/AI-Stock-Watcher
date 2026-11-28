@@ -118,15 +118,48 @@ instead of model reasoning.
   records alone. A small-model "is this a company event?" pass was not
   built: it would add a model call per article.
 - **Agent panel** (`panel.py`, `PANEL_MODE`, default `shadow`): for every
-  alert that reaches the price check, five short calls - catalyst analyst,
-  "priced-in" skeptic (gets the price context the screening prompt never
-  sees, may veto), event specialist (per-`event_type` prompt), historian
-  (base rates from the ledger), devil's advocate (reads the other four) -
-  each on its own model of `CLOUD_AI_MODEL`'s list (2 tried at most). A
-  fixed rule (`PANEL_MIN_AGREE` 3 of 4, no veto) gives the panel's call.
-  Runs on a worker thread (~70s per alert), writes `data/panel_votes.json`
-  (newest 1000), changes no trade. `paper_report.py` scores each agent:
-  average result when it said TRADE vs PASS.
+  alert that reaches the price check, three short calls - "priced-in"
+  skeptic (gets the price context the screening prompt never sees, may
+  veto), event specialist (per-`event_type` prompt), historian (base rates
+  from the ledger) - each on its own model of `CLOUD_AI_MODEL`'s list (2
+  tried at most). A fixed rule gives the panel's call: TRADE when the
+  skeptic votes TRADE without a veto and at least `PANEL_MIN_AGREE` (2) of
+  the 3 agree. Runs on a worker thread as background work (yields the call
+  slot to the scan loop, `PANEL_DEADLINE` 240s per alert), writes
+  `data/panel_votes.json` (newest 1000), changes no trade. `paper_report.py`
+  scores each agent: average result when it said TRADE vs PASS.
+  - Nov 2026 (#12): the catalyst analyst and the devil's advocate were
+    dropped. Over 272 alerts with a result the devil never voted TRADE and
+    the catalyst's TRADEs (-4.10%) did worse than its PASSes (-3.37%); the
+    skeptic separated best (-2.85% vs -4.45%). The old rule was 3 of 4 with
+    no veto. Old records still hold catalyst/devil votes and are still
+    scored; "panel rule" in the report is the *current* rule applied to
+    every record's votes, so it re-scores the old records too.
+  - Step 3 (switching the panel live) waits until the trimmed panel's
+    TRADEs show a positive expectancy over ~30 trades.
+
+## Cloud call limits (Nov 2026; issue #6)
+
+On 2026-11-15 the service stalled on every start for ~5.5 hours (10
+watchdog restarts), most likely because the provider hung: one article
+could cost 4 models x 2 attempts x 3 SDK tries x 120s. Now
+(`cloud_providers.py`, `cloud_analyzer.py`):
+
+- `max_retries=0` (`MAX_RETRIES`) on the openai/anthropic clients; the
+  fallback list and `MODEL_ATTEMPTS` are the retry.
+- `ARTICLE_DEADLINE` (300s): every call for one article - attempts,
+  fallbacks and waits for the call slot - fits in it; after that the
+  article fails like any other (retried at a later pass). Each request's
+  timeout is cut to the budget left; no call starts with under
+  `MIN_CALL_SECONDS` (10s) left. Set per thread with
+  `cloud_providers.budget()`.
+- `_CALL_LOCK` is a gate, not a plain lock: one request in flight, waits
+  bounded by the caller's budget, and background calls (the panel) don't
+  take the slot while the scan loop is waiting, so the panel delays an
+  article by one call at most.
+- Cloud AI errors (never prompts or replies) also go to stdout, so to
+  journald: once per model and kind of error per 10 minutes
+  (`ERROR_PRINT_INTERVAL`). `journalctl -u <service> | grep "Cloud AI"`.
 - **Weekly reviewer** (`weekly_review.py`, `WEEKLY_REVIEW`): at the weekend,
   once a week, one call with the ledger's breakdowns, the skipped trades by
   rule and the panel scores; writes proposed rule changes to

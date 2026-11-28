@@ -16,21 +16,129 @@ must never raise out of complete() - on failure it logs and returns None so
 one bad call doesn't take down the scan loop.
 """
 
+import contextlib
 import threading
+import time
 
-# One model request in flight at a time, across the whole process. The scan
-# loop, the agent panel and the weekly reviewer each run on their own thread
-# but share one API key, and Routera caps how many requests a key may have
-# open at once: with the panel mid-alert, the scan's request came back
-# "429 Concurrency limit exceeded" - and the SDK's own retries of that made
-# one article cost minutes. Waiting here for the other call to finish is
-# cheaper than being refused.
-_CALL_LOCK = threading.Lock()
+
+class _CallGate:
+    """One model request in flight at a time, across the whole process. The
+    scan loop, the agent panel and the weekly reviewer each run on their own
+    thread but share one API key, and Routera caps how many requests a key
+    may have open at once: with the panel mid-alert, the scan's request came
+    back "429 Concurrency limit exceeded" - and the SDK's own retries of that
+    made one article cost minutes. Waiting here for the other call to finish
+    is cheaper than being refused.
+
+    Unlike a plain Lock, a wait here is bounded (by the caller's budget, see
+    `budget`), and background work - the panel - gives way: while a
+    foreground caller (the scan loop) waits, a background call does not take
+    the slot, so the panel delays an article by one call at most, not by its
+    whole run (#6).
+    """
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._busy = False
+        self._urgent = 0  # foreground callers waiting
+
+    def acquire(self, timeout=None, background=False):
+        """True once the slot is ours; False if `timeout` ran out first."""
+        with self._cond:
+            if not background:
+                self._urgent += 1
+            try:
+                if not self._cond.wait_for(
+                        lambda: not self._busy and (not background or self._urgent == 0),
+                        timeout=timeout):
+                    return False
+                self._busy = True
+                return True
+            finally:
+                if not background:
+                    self._urgent -= 1
+                    # A background caller may have been waiting on us.
+                    self._cond.notify_all()
+
+    def release(self):
+        with self._cond:
+            self._busy = False
+            self._cond.notify_all()
+
+
+_CALL_LOCK = _CallGate()
+
+# The calling thread's time budget and priority (see `budget`). Thread-local,
+# so a deadline set by the scan loop never applies to the panel's thread.
+_context = threading.local()
+
+# A call is not started with less than this left of its budget: it could
+# only time out.
+MIN_CALL_SECONDS = 10
+
+
+@contextlib.contextmanager
+def budget(seconds=None, background=None):
+    """Bound every model call this thread makes inside the block - the waits
+    for the call slot and the requests themselves - to `seconds` in total,
+    and/or mark them as background work that yields to the scan loop.
+    Nested budgets keep the tighter deadline."""
+    prev = (getattr(_context, 'deadline', None), getattr(_context, 'background', False))
+    if seconds is not None:
+        deadline = time.monotonic() + seconds
+        _context.deadline = deadline if prev[0] is None else min(prev[0], deadline)
+    if background is not None:
+        _context.background = background
+    try:
+        yield
+    finally:
+        _context.deadline, _context.background = prev
+
+
+def time_left():
+    """Seconds left of this thread's budget, or None when it has none."""
+    deadline = getattr(_context, 'deadline', None)
+    return None if deadline is None else deadline - time.monotonic()
+
+
+def _is_background():
+    return getattr(_context, 'background', False)
+
+
+# Cloud AI errors also go to stdout - journald on the VM - so an outage
+# shows in the journal, not only in the dashboard's log. At most once per
+# model and kind of error per this many seconds: an outage fails every
+# article, and the disk has little write capacity to spare.
+ERROR_PRINT_INTERVAL = 600
+_printed = {}
+_printed_lock = threading.Lock()
+
+
+def _print_error(key, msg):
+    now = time.monotonic()
+    with _printed_lock:
+        last = _printed.get(key)
+        if last is not None and now - last < ERROR_PRINT_INTERVAL:
+            return
+        if len(_printed) > 64:
+            _printed.clear()
+        _printed[key] = now
+    print(msg[:300], flush=True)
+
+
+class _OutOfTime(Exception):
+    """The calling thread's budget ran out before the request could go."""
+
 
 # Seconds to wait for one completion. Generous for a long article, but far
 # below the SDKs' 10-minute defaults, which would freeze the scan loop on a
 # single stuck connection.
 REQUEST_TIMEOUT = 120
+
+# The SDKs retry a failed request twice by default, each try up to
+# REQUEST_TIMEOUT: with a hung provider one call could cost six minutes. The
+# fallback model list (and CloudAnalyzer.MODEL_ATTEMPTS) is the retry.
+MAX_RETRIES = 0
 
 # Most tokens one reply may use. The prompt asks for step-by-step reasoning
 # before the verdict, and on a reasoning model the hidden reasoning counts
@@ -67,6 +175,34 @@ class BaseCloudProvider:
         else:
             print(msg)
 
+    def _error(self, kind, msg):
+        """A failed call: to the log as usual, and to stdout (journald) too,
+        rate-limited - only the error, never a prompt or a response."""
+        self._log(msg)
+        if self.log_callback:
+            _print_error((self.model, kind), f"{msg} [{self.model}]")
+
+    def _call(self, send):
+        """`send(timeout)` - the SDK request - run holding the call slot and
+        within this thread's budget (see `budget`). Raises _OutOfTime when
+        the budget runs out before the request can go."""
+        left = time_left()
+        if left is not None and left < MIN_CALL_SECONDS:
+            raise _OutOfTime("no time left for this request")
+        if not _CALL_LOCK.acquire(timeout=left, background=_is_background()):
+            raise _OutOfTime(f"waited {left:.0f}s for another model request to finish")
+        try:
+            timeout = REQUEST_TIMEOUT
+            left = time_left()
+            if left is not None:
+                # The wait used part of the budget.
+                if left < MIN_CALL_SECONDS:
+                    raise _OutOfTime("no time left for this request")
+                timeout = min(timeout, left)
+            return send(timeout)
+        finally:
+            _CALL_LOCK.release()
+
     def complete(self, prompt, system=None):
         """Send `prompt` (with an optional `system` instruction) and return
         the model's text response, or None on failure. Must not raise."""
@@ -86,7 +222,7 @@ class AnthropicProvider(BaseCloudProvider):
         # The SDK default timeout is 10 minutes; one hung request would
         # stall the whole scan loop for that long.
         self._client = anthropic.Anthropic(api_key=self.api_key, base_url=self.base_url,
-                                           timeout=REQUEST_TIMEOUT)
+                                           timeout=REQUEST_TIMEOUT, max_retries=MAX_RETRIES)
 
     def complete(self, prompt, system=None):
         anthropic = self._sdk
@@ -100,26 +236,30 @@ class AnthropicProvider(BaseCloudProvider):
             }
             if system:
                 kwargs["system"] = system
-            with _CALL_LOCK:
-                response = self._client.messages.create(**kwargs)
+            response = self._call(lambda t: self._client.messages.create(**kwargs, timeout=t))
             text = next((b.text for b in response.content if b.type == "text"), "")
             if getattr(response, "stop_reason", None) == "max_tokens":
                 self._log(f"Cloud AI warning: {self.model} ran out of tokens ({MAX_TOKENS}) "
                           f"- the reply is cut off")
             self._log(f"<-- RESPONSE:\n{text}")
             return text
+        except _OutOfTime as e:
+            self._error("budget", f"Cloud AI Error: out of time ({e}).")
         except anthropic.AuthenticationError:
-            self._log("Cloud AI Error: invalid API key.")
+            self._error("auth", "Cloud AI Error: invalid API key.")
         except anthropic.RateLimitError as e:
-            self._log(f"Cloud AI Error: rate limited ({e}).")
+            self._error("rate", f"Cloud AI Error: rate limited ({e}).")
         except anthropic.APIStatusError as e:
-            self._log(f"Cloud AI Error ({e.status_code}): {e.message}")
+            self._error(f"status {e.status_code}",
+                        f"Cloud AI Error ({e.status_code}): {e.message}")
+        except anthropic.APITimeoutError:
+            self._error("timeout", "Cloud AI Error: the request timed out.")
         except anthropic.APIConnectionError as e:
-            self._log(f"Cloud AI Error: connection failed ({e}).")
+            self._error("connection", f"Cloud AI Error: connection failed ({e}).")
         except Exception as e:
             # The contract is "never raise": anything else (a malformed
             # response, an SDK bug) must not take the scan loop down.
-            self._log(f"Cloud AI Error: {type(e).__name__}: {e}")
+            self._error(type(e).__name__, f"Cloud AI Error: {type(e).__name__}: {e}")
         return None
 
 
@@ -138,7 +278,7 @@ class OpenAIProvider(BaseCloudProvider):
             raise ImportError("The 'openai' package is not installed. Run: pip install openai")
         self._sdk = openai
         self._client = openai.OpenAI(api_key=self.api_key, base_url=self.base_url,
-                                     timeout=REQUEST_TIMEOUT)
+                                     timeout=REQUEST_TIMEOUT, max_retries=MAX_RETRIES)
 
     def complete(self, prompt, system=None):
         openai = self._sdk
@@ -149,10 +289,9 @@ class OpenAIProvider(BaseCloudProvider):
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
         try:
-            with _CALL_LOCK:
-                response = self._client.chat.completions.create(
-                    model=self.model, max_tokens=MAX_TOKENS, messages=messages,
-                )
+            response = self._call(lambda t: self._client.chat.completions.create(
+                model=self.model, max_tokens=MAX_TOKENS, messages=messages, timeout=t,
+            ))
             choice = response.choices[0]
             text = choice.message.content or ""
             if getattr(choice, "finish_reason", None) == "length":
@@ -160,16 +299,21 @@ class OpenAIProvider(BaseCloudProvider):
                           f"- the reply is cut off")
             self._log(f"<-- RESPONSE:\n{text}")
             return text
+        except _OutOfTime as e:
+            self._error("budget", f"Cloud AI Error: out of time ({e}).")
         except openai.AuthenticationError:
-            self._log("Cloud AI Error: invalid API key.")
+            self._error("auth", "Cloud AI Error: invalid API key.")
         except openai.RateLimitError as e:
-            self._log(f"Cloud AI Error: rate limited ({e}).")
+            self._error("rate", f"Cloud AI Error: rate limited ({e}).")
         except openai.APIStatusError as e:
-            self._log(f"Cloud AI Error ({e.status_code}): {e.message}")
+            self._error(f"status {e.status_code}",
+                        f"Cloud AI Error ({e.status_code}): {e.message}")
+        except openai.APITimeoutError:
+            self._error("timeout", "Cloud AI Error: the request timed out.")
         except openai.APIConnectionError as e:
-            self._log(f"Cloud AI Error: connection failed ({e}).")
+            self._error("connection", f"Cloud AI Error: connection failed ({e}).")
         except Exception as e:
-            self._log(f"Cloud AI Error: {type(e).__name__}: {e}")
+            self._error(type(e).__name__, f"Cloud AI Error: {type(e).__name__}: {e}")
         return None
 
 
@@ -232,7 +376,7 @@ class RouteraProvider(BaseCloudProvider):
                 # complete() must not raise. With a model list mixing
                 # "anthropic/..." and other vendors, one branch's SDK being
                 # missing should fail just that model, not the whole scan.
-                self._log(f"Cloud AI Error: {e}")
+                self._error("import", f"Cloud AI Error: {e}")
                 return None
         return self._delegate.complete(prompt, system=system)
 

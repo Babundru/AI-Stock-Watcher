@@ -335,13 +335,13 @@ MIN_REWARD_RISK = 1.2
 MIN_MOVE_ATR_MULT = 1.2
 
 # --- AGENT PANEL (C12, panel.py) ---
-# A panel of agents - catalyst analyst, "priced-in" skeptic, event
-# specialist, historian, devil's advocate - each on its own model from
+# A panel of agents - "priced-in" skeptic, event specialist, historian -
+# each on its own model from
 # CLOUD_AI_MODEL's list, run on every alert that reaches the price check.
 #   "shadow" - their votes are recorded (data/panel_votes.json) and change
 #              nothing; paper_report.py scores each agent once trades close.
 #   "off"    - not run.
-# Cloud AI only; five calls per alert, a few hundred a month.
+# Cloud AI only; three calls per alert, a few hundred a month.
 PANEL_MODE = "shadow"
 
 # The weekly reviewer (weekly_review.py): at the weekend, once a week, a
