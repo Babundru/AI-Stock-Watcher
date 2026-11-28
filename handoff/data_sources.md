@@ -120,6 +120,16 @@ opinion - so it's set per source: the chip on each dashboard source row
   automated clients, not an app bug. Its feed has no summaries either, so
   such a story reaches the model as its headline alone (see
   `ai_engines.md`) - it used to be dropped unread.
+- A site that answers an article page with 401/403 (FT 403s and
+  MarketWatch 401s the VM) is left alone for `BLOCKED_HOST_SECONDS` (6h)
+  and named once in the journal, not once per story (`_block_host`). After
+  the pause one page is tried again; a refusal then extends the pause
+  silently, a success clears it. Those stories are still analysed, on the
+  feed's headline and summary (both the FT and MarketWatch feeds carry a
+  summary, so they are not headline-only): they are real reporting on
+  named companies, the model call is what they cost already, and the prompt
+  already tells the model to lower its confidence when the detail is
+  missing. Only the doomed page fetch and its error line are gone.
 - A page that redirects to a cookie-consent host (`consent.` / `guce.`,
   e.g. Yahoo from EU addresses) counts as not scraped (`ConsentWall`): its
   text is the same cookie notice for every article, and fed to the model
