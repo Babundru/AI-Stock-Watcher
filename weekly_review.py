@@ -206,9 +206,15 @@ def last_review_at():
 
 
 def _week(now):
-    """The ISO week `now` falls in, as "2026-W47": a weekend's Saturday and
-    Sunday share one, so it counts that weekend's failed tries."""
-    year, week, _ = now.isocalendar()
+    """The ISO week `now` falls in, in New York time, as "2026-W47": a
+    weekend's Saturday and Sunday share one, so it counts that weekend's
+    failed tries. New York, because main.is_weekend() judges the weekend
+    there: Sunday 19:00-24:00 New York time is already Monday (the next ISO
+    week) in UTC, which would reset the count late every Sunday."""
+    import strategy
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=datetime.timezone.utc)
+    year, week, _ = now.astimezone(strategy.ET).isocalendar()
     return f"{year}-W{week:02d}"
 
 
