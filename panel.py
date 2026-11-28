@@ -9,7 +9,6 @@ make the same mistakes in different words. These agents differ by the
 information they get, the job they are given, and the model they run on
 (one per agent from config.CLOUD_AI_MODEL's list, where it lists several):
 
-  catalyst    the article: what changed, and how big for this company
   skeptic     the article plus the price context the screening prompt never
               sees (move so far in daily ranges, the gap, the market's move):
               argue the move is done. May veto.
@@ -18,53 +17,56 @@ information they get, the job they are given, and the model they run on
               results (guidance against the headline beat), share sales...
   historian   the base rates of the app's own ledger for this kind of story
               (event type and direction), and the latest such trades
-  devil       the other four's views, one round: the strongest case against
 
-Stage 3 is a rule, not an LLM judge: the panel would trade when at least
-PANEL_MIN_AGREE of the four voting agents say TRADE and the skeptic doesn't
-veto. A fixed rule can be measured and tuned; a judge can't.
+Until Nov 2026 there were two more: a catalyst analyst and a devil's
+advocate. Over 272 alerts with a result the devil never voted TRADE, and the
+catalyst's TRADEs did worse than its PASSes, so both went (#12). Old records
+in panel_votes.json still hold their votes; agent_scores scores them as they
+are.
 
-Cost: five short calls per alert that reaches the price check - a few
-hundred a month, against tens of thousands of screening calls.
+Stage 3 is a rule, not an LLM judge (see decide): the panel would trade when
+the skeptic votes TRADE without a veto and at least PANEL_MIN_AGREE of the
+three agents say TRADE - the skeptic and one more. A fixed rule can be
+measured and tuned; a judge can't.
+
+Cost: three short calls per alert that reaches the price check, within
+PANEL_DEADLINE, as background work that gives way to the scan loop's calls.
 """
 
 import json
 import os
 import threading
 
+import cloud_providers
 import config
 from cloud_analyzer import JSON_ONLY_SYSTEM_PROMPT
 from llm_prompts import parse_json_response
 from local_time import now_local
 
 VOTES_FILE = "data/panel_votes.json"
-# Newest records kept. A record is ~2KB (five short reasons), so ~2MB.
+# Newest records kept. A record is ~1-2KB (a few short reasons), so ~2MB.
 MAX_RECORDS = 1000
-AGENTS = ("catalyst", "skeptic", "specialist", "historian")
-# How many of AGENTS must vote TRADE for the panel to trade (with no veto).
-PANEL_MIN_AGREE = 3
+AGENTS = ("skeptic", "specialist", "historian")
+# How many of AGENTS must vote TRADE for the panel to trade - the skeptic
+# among them, and with no veto (see decide).
+PANEL_MIN_AGREE = 2
+# Seconds the panel may spend on one alert's calls in total, waits for the
+# shared call slot included; an agent left without time counts as no vote.
+# Bounds how long the panel keeps its worker (and the call slot) busy when
+# the provider hangs (#6).
+PANEL_DEADLINE = 240
 # The latest same-kind trades the historian is shown.
 HISTORY_EXAMPLES = 8
 # Article text each agent reads.
 TEXT_CHARS = 3000
-# Models an agent tries before giving up on its vote. The panel runs on the
-# scan thread, so an outage must cost a few calls, not the whole list five
-# times over.
+# Models an agent tries before giving up on its vote, so an outage costs a
+# few calls, not the whole list once per agent.
 MODELS_PER_AGENT = 2
 
 _VOTE_FORMAT = """Respond with JSON only:
 {"vote": "TRADE" or "PASS", "conviction": 1-5, "reason": "one or two sentences"%s}"""
 
 _TRADE_LINE = "The proposed trade: {side} {ticker} ({company}), because of the news below."
-
-CATALYST = """You are a catalyst analyst. Judge only what the news changes for the company.
-{trade}
-Ask: what exactly changed, is it new, and how large is it relative to the company's size
-(market cap {cap})? A trade is worth taking only if the change is material for THIS company.
-{vote_format}
-
---- NEWS ---
-{article}"""
 
 SKEPTIC = """You are the "priced-in" skeptic. Your job is to argue that the move is already done,
 and to veto the trade if it clearly is.
@@ -126,21 +128,6 @@ one is different.
 --- NEWS (headline) ---
 {headline}"""
 
-DEVIL = """You are the devil's advocate. Four analysts have judged a proposed trade. Make the
-strongest case AGAINST it - whatever they concluded - and say whether that case should stop it.
-{trade}
-
-Their views:
-{views}
-
-Respond with JSON only:
-{{"vote": "TRADE" or "PASS", "conviction": 1-5, "case_against": "the strongest case against, in two
-sentences", "reason": "why it does or doesn't stop the trade"}}
-
---- NEWS (headline) ---
-{headline}"""
-
-
 def _pct(value):
     return "unknown" if value is None else f"{value * 100:+.1f}%"
 
@@ -197,13 +184,24 @@ def base_rates(trades, event_type, direction):
 
 def decide(votes):
     """Stage 3: the panel's decision from its votes - a rule, not a model.
+
+    TRADE when the skeptic votes TRADE without a veto and at least
+    PANEL_MIN_AGREE (2) of AGENTS vote TRADE: the skeptic plus the specialist
+    or the historian. The skeptic is required because its votes separated
+    results best (TRADE -2.85% vs PASS -4.45% over 241 alerts); a second
+    vote so that one agent alone never trades; and not the historian too,
+    which almost always says PASS. Votes of agents no longer in AGENTS (old
+    records' catalyst and devil) are ignored, so the rule can be scored on
+    old records as well (agent_scores).
+
     {'trade': bool, 'agree': n TRADE votes of AGENTS, 'voted': n agents that
     answered, 'vetoed': bool}."""
     answered = [votes[a] for a in AGENTS if votes.get(a)]
     agree = sum(1 for v in answered if v.get('vote') == 'TRADE')
-    vetoed = bool((votes.get('skeptic') or {}).get('veto'))
-    return {'trade': agree >= PANEL_MIN_AGREE and not vetoed, 'agree': agree,
-            'voted': len(answered), 'vetoed': vetoed}
+    skeptic = votes.get('skeptic') or {}
+    vetoed = bool(skeptic.get('veto'))
+    trade = skeptic.get('vote') == 'TRADE' and agree >= PANEL_MIN_AGREE and not vetoed
+    return {'trade': trade, 'agree': agree, 'voted': len(answered), 'vetoed': vetoed}
 
 
 def _clean_vote(data, model):
@@ -219,8 +217,6 @@ def _clean_vote(data, model):
            'reason': str(data.get('reason') or '')[:400], 'model': model}
     if 'veto' in data:
         out['veto'] = data.get('veto') is True or str(data.get('veto')).lower() == 'true'
-    if data.get('case_against'):
-        out['case_against'] = str(data['case_against'])[:400]
     return out
 
 
@@ -241,6 +237,9 @@ class Panel:
         has several - falling back along the list, or (None, None)."""
         n = len(self.providers)
         for k in range(min(n, MODELS_PER_AGENT)):
+            left = cloud_providers.time_left()
+            if left is not None and left < cloud_providers.MIN_CALL_SECONDS:
+                break
             model, provider = self.providers[(agent_index + k) % n]
             data = parse_json_response(provider.complete(prompt, system=JSON_ONLY_SYSTEM_PROMPT))
             if data:
@@ -249,24 +248,25 @@ class Panel:
 
     def run(self, article, analysis, decision, context, plan, history):
         """Ask every agent about one alert, record the result, and return it
-        - or None when there is no engine to ask."""
+        - or None when there is no engine to ask. Its calls are background
+        work: within PANEL_DEADLINE, and giving way to the scan loop's."""
         if not self.providers:
             return None
+        with cloud_providers.budget(PANEL_DEADLINE, background=True):
+            return self._run(article, analysis, decision, context, plan, history)
+
+    def _run(self, article, analysis, decision, context, plan, history):
         direction = decision.get('direction')
         ticker = decision.get('ticker')
         side = "LONG (buy)" if direction == 'LONG' else "SHORT (sell short)"
         trade = _TRADE_LINE.format(side=side, ticker=ticker,
                                    company=analysis.get('target_company') or ticker)
         text = _article_text(article, analysis)
-        cap = decision.get('market_cap_usd')
-        cap_text = f"~${cap / 1e6:,.0f}M" if cap else "unknown"
         event = analysis.get('event_type') or 'OTHER'
         rates, examples = base_rates(history, analysis.get('event_type'), direction)
         atr = (plan or {}).get('atr_pct')
 
         prompts = {
-            'catalyst': CATALYST.format(trade=trade, cap=cap_text, article=text,
-                                        vote_format=_VOTE_FORMAT % ""),
             'skeptic': SKEPTIC.format(trade=trade, article=text,
                                       atr=f"{atr * 100:.1f}%" if atr else "unknown",
                                       context=_describe_context(context, plan),
@@ -286,16 +286,6 @@ class Panel:
                 self.log(f"   (panel {agent} failed: {e})")
                 model, data = None, None
             votes[agent] = _clean_vote(data, model)
-
-        views = "\n".join(f"- {a}: {v['vote']} ({v.get('conviction')}/5) - {v['reason']}"
-                          for a, v in votes.items() if v)
-        try:
-            model, data = self._ask(len(AGENTS), DEVIL.format(trade=trade, views=views or "- none",
-                                                              headline=article.get('title')))
-            votes['devil'] = _clean_vote(data, model)
-        except Exception as e:
-            self.log(f"   (panel devil's advocate failed: {e})")
-            votes['devil'] = None
 
         record = {
             'time': now_local().isoformat(),
@@ -347,14 +337,19 @@ def agent_scores(records, outcomes):
     article URL to the net result of the trade or skipped trade on it. For
     each agent (and the panel's rule): how many votes have a result, and the
     average result when it said TRADE and when it said PASS - an agent worth
-    listening to has the first well above the second."""
+    listening to has the first well above the second.
+
+    Old records keep the votes of agents since dropped (catalyst, devil),
+    scored like any other. 'panel rule' is the current rule (decide)
+    applied to each record's votes, not the call recorded at the time, so a
+    changed rule is scored over the whole record at once."""
     scores = {}
     for rec in records:
         net = outcomes.get(rec.get('url'))
         if net is None:
             continue
         calls = {a: (v or {}).get('vote') for a, v in (rec.get('votes') or {}).items()}
-        calls['panel rule'] = 'TRADE' if (rec.get('panel') or {}).get('trade') else 'PASS'
+        calls['panel rule'] = 'TRADE' if decide(rec.get('votes') or {})['trade'] else 'PASS'
         for agent, vote in calls.items():
             if vote not in ('TRADE', 'PASS'):
                 continue
