@@ -26,7 +26,8 @@ come from" are the two halves of the same discovery pipeline).
      (vote results, bylaws, exhibit-only) are dropped by item number before
      any download; the model reads the filing's EX-99 press release.
    - `EU_RSS_FEEDS` (`SCAN_EUROPE`) - FT, Yahoo Finance UK (`rss/topstories`),
-     City AM, Euronews. No free LSE RNS feed exists any more.
+     City AM. No free LSE RNS feed exists any more; Euronews
+     Business (406 to the VM on every scan) was dropped in Nov 2026.
 
    A feed that returns no entries for `FEED_DEAD_AFTER_SCANS` (30) scans in
    a row is reported once - journal and dashboard log - and its per-scan

@@ -316,7 +316,10 @@ class NewsCollector:
         # news/rssindex 404s like the US one; topstories still answers.
         ('https://uk.finance.yahoo.com/rss/topstories', 'Yahoo Finance UK'),
         ('https://www.cityam.com/feed/', 'City AM'),
-        ('https://www.euronews.com/rss?level=theme&name=business', 'Euronews Business'),
+        # Euronews Business was dropped in Nov 2026: its feed answers 406 to
+        # the VM on every scan, with browser headers and feedparser's alike
+        # (it still answers a home connection, so the block is on the VM's
+        # address range, not the URL).
     ]
 
     NITTER_INSTANCES = [
