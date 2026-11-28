@@ -96,7 +96,7 @@ import markets
 # pays a fixed fee per order and a currency-conversion fee (costs.py) on
 # top of PAPER_COST_PCT, and positions open only on an exchange whose
 # session is known (markets.py, learned from Yahoo for ones it doesn't model).
-# v9 (Oct 2026 review, CHANGE.md): a headline that reports the move is
+# v9 (Oct 2026 strategy review): a headline that reports the move is
 # refused ('reported', not for M&A), EXHAUSTED_MAX_ATR_MULT 6 -> 4, and a
 # CRITICAL rating shrinks a position instead of growing it. A takeover target
 # ('capped') is held as merger arbitrage (mode 'merger_arb') rather than

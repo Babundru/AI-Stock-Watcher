@@ -1,4 +1,4 @@
-"""Tests for the agent panel (panel.py, CHANGE.md C12). No network: the
+"""Tests for the agent panel (panel.py, issue #12). No network: the
 models are stand-ins that answer from a script.
 
 Run from the project root:  py -m unittest discover -s tests

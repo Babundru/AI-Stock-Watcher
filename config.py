@@ -390,7 +390,7 @@ EXHAUSTED_ATR_MULT = 3.0
 # the 65% expected" and was shorted at the bottom (strategy v7).
 #
 # Lowered from 6 to 4 in strategy v9: closed trades whose headline already
-# reported the move lost on average (CHANGE.md, C4).
+# reported the move lost on average (Oct 2026 strategy review, C4).
 EXHAUSTED_MAX_ATR_MULT = 4.0
 
 # A headline that itself reports a move of at least this much ("jumps 30%")

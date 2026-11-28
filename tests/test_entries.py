@@ -1,4 +1,4 @@
-"""Tests for the strategy v9 entry and exit changes (CHANGE.md C7): the wait
+"""Tests for the strategy v9 entry and exit changes (Oct 2026 strategy review, C7): the wait
 for the session to settle, the wider first-day stop, intraday stories.
 No network.
 
