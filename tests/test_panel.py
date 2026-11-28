@@ -9,6 +9,7 @@ import os
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -30,14 +31,10 @@ class FakeModel:
         return None
 
 
-# The devil's advocate quotes the others' views, so it is matched first.
 ANSWERS = {
-    "devil's advocate": {"vote": "PASS", "conviction": 2, "case_against": "already up",
-                         "reason": "not enough"},
-    "catalyst analyst": {"vote": "TRADE", "conviction": 4, "reason": "big contract"},
-    "priced-in": {"vote": "PASS", "conviction": 3, "reason": "moved 3 ranges", "veto": False},
+    "priced-in": {"vote": "TRADE", "conviction": 3, "reason": "room to run", "veto": False},
     "specialist in": {"vote": "TRADE", "conviction": 3, "reason": "fine"},
-    "historian": {"vote": "TRADE", "conviction": 2, "reason": "contracts did well"},
+    "historian": {"vote": "PASS", "conviction": 2, "reason": "contracts did badly"},
 }
 
 
@@ -65,31 +62,82 @@ class PanelTests(unittest.TestCase):
 
     def test_every_agent_votes_and_the_rule_decides(self):
         record = self.run_panel(self.panel())
-        self.assertEqual(set(record['votes']), {'catalyst', 'skeptic', 'specialist', 'historian',
-                                                'devil'})
-        self.assertEqual(record['panel'], {'trade': True, 'agree': 3, 'voted': 4, 'vetoed': False})
-        self.assertEqual(record['votes']['devil']['case_against'], 'already up')
+        self.assertEqual(set(record['votes']), {'skeptic', 'specialist', 'historian'})
+        self.assertEqual(record['panel'], {'trade': True, 'agree': 2, 'voted': 3, 'vetoed': False})
         self.assertEqual(record['watch_id'], 'w1')
         # Different agents on different models where the list has several.
-        self.assertEqual(record['votes']['catalyst']['model'], 'm1')
-        self.assertEqual(record['votes']['skeptic']['model'], 'm2')
+        self.assertEqual(record['votes']['skeptic']['model'], 'm1')
+        self.assertEqual(record['votes']['specialist']['model'], 'm2')
         self.assertEqual(len(panel.Panel([], filename=self.file).load()), 1)
+        # Three calls per alert: no catalyst, no devil's advocate.
+        self.assertEqual(len(self.calls), 3)
 
     def test_a_skeptic_veto_stops_the_panel(self):
         answers = dict(ANSWERS, **{"priced-in": {"vote": "TRADE", "conviction": 5, "reason": "x",
                                                  "veto": True}})
         record = self.run_panel(self.panel(answers))
-        self.assertEqual(record['panel']['agree'], 4)
+        self.assertEqual(record['panel']['agree'], 2)
         self.assertTrue(record['panel']['vetoed'])
         self.assertFalse(record['panel']['trade'])
 
-    def test_a_failed_agent_counts_as_no_vote(self):
-        answers = dict(ANSWERS, **{"historian": None})
+    def test_the_skeptic_must_be_one_of_the_trade_votes(self):
+        answers = dict(ANSWERS, **{"priced-in": {"vote": "PASS", "conviction": 4, "reason": "done"},
+                                   "historian": {"vote": "TRADE", "conviction": 3, "reason": "ok"}})
         record = self.run_panel(self.panel(answers))
-        self.assertIsNone(record['votes']['historian'])
-        self.assertEqual(record['panel']['voted'], 3)
         self.assertEqual(record['panel']['agree'], 2)
         self.assertFalse(record['panel']['trade'])
+
+    def test_the_skeptic_alone_does_not_trade(self):
+        self.assertFalse(panel.decide({'skeptic': {'vote': 'TRADE'},
+                                       'specialist': {'vote': 'PASS'},
+                                       'historian': {'vote': 'PASS'}})['trade'])
+
+    def test_a_failed_agent_counts_as_no_vote(self):
+        answers = dict(ANSWERS, **{"specialist in": None})
+        record = self.run_panel(self.panel(answers))
+        self.assertIsNone(record['votes']['specialist'])
+        self.assertEqual(record['panel']['voted'], 2)
+        self.assertEqual(record['panel']['agree'], 1)
+        self.assertFalse(record['panel']['trade'])
+
+    def test_dropped_agents_in_old_votes_are_ignored_by_the_rule(self):
+        old = {'catalyst': {'vote': 'TRADE'}, 'devil': {'vote': 'TRADE'},
+               'skeptic': {'vote': 'TRADE'}, 'specialist': {'vote': 'PASS'},
+               'historian': {'vote': 'PASS'}}
+        self.assertEqual(panel.decide(old), {'trade': False, 'agree': 1, 'voted': 3,
+                                             'vetoed': False})
+
+    def test_the_panel_runs_as_background_work_within_its_deadline(self):
+        seen = []
+
+        class Recorder:
+            def complete(self, prompt, system=None):
+                seen.append((panel.cloud_providers.time_left(),
+                             panel.cloud_providers._is_background()))
+                return None
+
+        self.run_panel(panel.Panel([("m", Recorder())], log=lambda m: None, filename=self.file))
+        self.assertTrue(seen)
+        self.assertTrue(all(bg for _, bg in seen))
+        self.assertTrue(all(0 < left <= panel.PANEL_DEADLINE for left, _ in seen))
+        # Nothing of it is left on the thread afterwards.
+        self.assertIsNone(panel.cloud_providers.time_left())
+        self.assertFalse(panel.cloud_providers._is_background())
+
+    def test_no_calls_once_the_deadline_has_passed(self):
+        calls = []
+
+        class Slow:
+            def complete(self, prompt, system=None):
+                calls.append(prompt)
+                return None
+
+        with unittest.mock.patch.object(panel, 'PANEL_DEADLINE', 5):
+            record = self.run_panel(panel.Panel([("m", Slow())], log=lambda m: None,
+                                                filename=self.file))
+        # 5s is under MIN_CALL_SECONDS: no agent gets a call, none votes.
+        self.assertEqual(calls, [])
+        self.assertEqual(record['panel']['voted'], 0)
 
     def test_no_engine_no_panel(self):
         self.assertIsNone(self.run_panel(panel.Panel([], filename=self.file)))
@@ -144,6 +192,26 @@ class ScoringTests(unittest.TestCase):
         self.assertEqual(scores['catalyst']['PASS'], {'n': 1, 'avg': -0.04})
         self.assertAlmostEqual(scores['skeptic']['PASS']['avg'], 0.03)
         self.assertEqual(scores['panel rule']['PASS']['n'], 2)
+
+    def test_old_five_agent_records_are_scored_under_the_current_rule(self):
+        # Recorded as a 3-of-4 TRADE by the old rule (catalyst, specialist,
+        # historian), but the skeptic said PASS: not a trade under the new one.
+        old = {'url': 'a', 'panel': {'trade': True, 'agree': 3, 'voted': 4, 'vetoed': False},
+               'votes': {'catalyst': {'vote': 'TRADE'}, 'skeptic': {'vote': 'PASS'},
+                         'specialist': {'vote': 'TRADE'}, 'historian': {'vote': 'TRADE'},
+                         'devil': {'vote': 'PASS', 'case_against': 'x'}}}
+        new = {'url': 'b', 'panel': {'trade': True},
+               'votes': {'skeptic': {'vote': 'TRADE'}, 'specialist': {'vote': 'TRADE'},
+                         'historian': None}}
+        scores = panel.agent_scores([old, new], {'a': -0.05, 'b': 0.02})
+        self.assertEqual(scores['panel rule']['TRADE'], {'n': 1, 'avg': 0.02})
+        self.assertEqual(scores['panel rule']['PASS'], {'n': 1, 'avg': -0.05})
+        # The dropped agents are still scored from the records that have them.
+        self.assertEqual(scores['devil']['PASS'], {'n': 1, 'avg': -0.05})
+        self.assertEqual(scores['catalyst']['TRADE'], {'n': 1, 'avg': -0.05})
+        # A failed vote (None) is no vote.
+        self.assertEqual(scores['historian']['TRADE'], {'n': 1, 'avg': -0.05})
+        self.assertEqual(scores['historian']['PASS'], {'n': 0, 'avg': None})
 
 
 class WeeklyReviewTests(unittest.TestCase):
