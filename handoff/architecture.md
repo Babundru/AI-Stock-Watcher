@@ -164,6 +164,7 @@ tickers/sources/keywords/watches, single-process access).
 | `data/shadow_trades.json` | `shadow_trades.py` | No - runtime, newest 1000 closed |
 | `data/panel_votes.json` | `panel.py` | No - runtime, newest 1000 |
 | `data/reviews/*.md` | `weekly_review.py` | No - one a week |
+| `data/reviews/failures.json` | `weekly_review.py` | No - this weekend's failed tries, removed by the next review |
 | `data/processed_urls.json` | `main.py` directly | No - runtime cache |
 | `data/stats.json` | `main.py` directly | No - runtime counters |
 | `data/keywords.json` | `keyword_manager.py` | Yes - just tuning, no secrets |

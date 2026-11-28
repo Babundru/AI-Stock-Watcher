@@ -7,10 +7,12 @@ review, done automatically. It changes nothing itself.
 
 The scan loop runs it at the weekend when the last review is a week old
 (config.WEEKLY_REVIEW, main._maybe_weekly_review), on the panel's worker
-thread, and sends a notification when one is ready.
+thread, and sends a notification when one is ready - or when it failed, after
+which it retries every RETRY_AFTER, MAX_ATTEMPTS times a weekend at most.
 """
 
 import datetime
+import json
 import os
 
 import config
@@ -18,6 +20,13 @@ from local_time import now_local
 
 REVIEW_DIR = "data/reviews"
 REVIEW_EVERY = datetime.timedelta(days=7)
+# After a failed review (no model answered, or an error), the next try waits
+# RETRY_AFTER, and a weekend gets MAX_ATTEMPTS tries at most - not one per
+# scan all weekend. Failures are kept in FAILURE_FILE (in REVIEW_DIR), so a
+# restart doesn't reset them; a written review clears it.
+RETRY_AFTER = datetime.timedelta(hours=3)
+MAX_ATTEMPTS = 4
+FAILURE_FILE = "failures.json"
 
 # The settings a review may propose changing, shown to it with their values.
 TUNABLE = ("MIN_IMPACT", "MIN_CONFIDENCE", "ALLOW_SHORTS", "SHORT_MIN_IMPACT",
@@ -196,10 +205,73 @@ def last_review_at():
                                            datetime.timezone.utc)
 
 
+def _week(now):
+    """The ISO week `now` falls in, as "2026-W47": a weekend's Saturday and
+    Sunday share one, so it counts that weekend's failed tries."""
+    year, week, _ = now.isocalendar()
+    return f"{year}-W{week:02d}"
+
+
+def _failure_path():
+    return os.path.join(REVIEW_DIR, FAILURE_FILE)
+
+
+def _failures():
+    """{'week', 'count', 'last'} of this run of failed tries, or None."""
+    try:
+        with open(_failure_path(), encoding="utf-8") as f:
+            state = json.load(f)
+        last = datetime.datetime.fromisoformat(state['last'])
+        if last.tzinfo is None:
+            last = last.replace(tzinfo=datetime.timezone.utc)
+        state['last'] = last
+        return state if isinstance(state.get('count'), int) else None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def record_failure(now=None):
+    """Count a failed review in this weekend's tries. Returns how many tries
+    this weekend has used now."""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    state = _failures()
+    count = state['count'] + 1 if state and state.get('week') == _week(now) else 1
+    try:
+        os.makedirs(REVIEW_DIR, exist_ok=True)
+        with open(_failure_path(), "w", encoding="utf-8") as f:
+            json.dump({'week': _week(now), 'count': count, 'last': now.isoformat()}, f)
+    except OSError:
+        pass
+    return count
+
+
+def clear_failures():
+    try:
+        os.remove(_failure_path())
+    except OSError:
+        pass
+
+
+def retry_note(count):
+    """What happens after a weekend's `count`th failed try."""
+    if count >= MAX_ATTEMPTS:
+        return f"gave up after {count} tries, next try next weekend"
+    hours = RETRY_AFTER.total_seconds() / 3600
+    return f"try {count} of {MAX_ATTEMPTS}, next in {hours:g} h"
+
+
 def due(now=None):
+    """Whether a review should be written now: the last one is a week old,
+    and this weekend's failed tries (if any) leave room for another."""
     last = last_review_at()
     now = now or datetime.datetime.now(datetime.timezone.utc)
-    return last is None or now - last >= REVIEW_EVERY
+    if last is not None and now - last < REVIEW_EVERY:
+        return False
+    state = _failures()
+    if state and state.get('week') == _week(now):
+        if state['count'] >= MAX_ATTEMPTS or now - state['last'] < RETRY_AFTER:
+            return False
+    return True
 
 
 def write_review(providers, paper, shadows, panel_scores, log=print):
