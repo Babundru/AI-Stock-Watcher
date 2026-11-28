@@ -105,15 +105,18 @@ salience-weighted regex scorer (see `data_sources.md` for its algorithm),
 returning the same shape but computed from `data/keywords.json` weights
 instead of model reasoning.
 
-## Screener, agent panel, weekly reviewer (Oct 2026; issues #11, #12)
+## Screener (removed), agent panel, weekly reviewer (Oct 2026; issues #11, #12)
 
-- **Screener** (`main._screen`, `SCREENER_MODE`): the keyword engine's
-  relevance test run in front of the model. Default `shadow` - it decides
-  nothing, its verdict is counted (`stats.json`: `screened`,
-  `screened_out`, `screener_missed_alerts`) and recorded on every trade as
-  `screened_out`. `on` skips the model for what it rejects. On headlines
-  alone it would have dropped 38 of the 52 past trades, so don't switch it
-  on before its shadow record says otherwise.
+- **Screener - removed (Nov 2026, issue #11).** The keyword engine's
+  relevance test ran in shadow in front of the model (`SCREENER_MODE`) and
+  had it backwards: of 36 trades with a verdict, the 23 it would have passed
+  made -2.49% each (26% won), the 13 it would have dropped +0.57% (54%
+  won). `SCREENER_MODE`, `main._screen` and its `stats.json` counters are
+  gone; `keyword_analyzer.py` stays as the "Keyword" analysis engine. Trades
+  from that period still carry `screened_out`, and `paper_report.py` shows
+  their split ("By screener verdict (removed, old trades)") from those
+  records alone. A small-model "is this a company event?" pass was not
+  built: it would add a model call per article.
 - **Agent panel** (`panel.py`, `PANEL_MODE`, default `shadow`): for every
   alert that reaches the price check, three short calls - "priced-in"
   skeptic (gets the price context the screening prompt never sees, may
@@ -165,7 +168,13 @@ could cost 4 models x 2 attempts x 3 SDK tries x 120s. Now
   and the average without the 3 best trades) and the last 14 days, and tells
   the model to judge the running version: the Nov 7 review called the
   pooled +2.24% "encouraging" while v9 stood at -2.6% over 14 trades.
-  `py weekly_review.py` writes one now.
+  `py weekly_review.py` writes one now. Its outcome goes to stdout
+  (journald) as one line - `Weekly review written: ...`, `Weekly review
+  no model answered - ...` or `Weekly review failed: <error> - ...` - and
+  a failure notifies too (issue #9: the Nov 21 review was missing with
+  nothing in journald). After a failure it waits `RETRY_AFTER` (3 h) and
+  tries `MAX_ATTEMPTS` (4) times a weekend at most, counted in
+  `data/reviews/failures.json` so a restart doesn't reset them.
 
 ## Engine 1: Local (`analyzer.py` + `ollama_manager.py`)
 
