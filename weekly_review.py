@@ -27,6 +27,10 @@ REVIEW_EVERY = datetime.timedelta(days=7)
 RETRY_AFTER = datetime.timedelta(hours=3)
 MAX_ATTEMPTS = 4
 FAILURE_FILE = "failures.json"
+# Seconds one review may spend on the models in total (every model, its
+# retry, and the waits for the shared call slot), so a hung provider can't
+# keep the panel's worker - and the call slot - busy for long.
+REVIEW_DEADLINE = 600
 
 # The settings a review may propose changing, shown to it with their values.
 TUNABLE = ("MIN_IMPACT", "MIN_CONFIDENCE", "ALLOW_SHORTS", "SHORT_MIN_IMPACT",
@@ -308,10 +312,25 @@ def due(now=None):
 
 def write_review(providers, paper, shadows, panel_scores, log=print):
     """Ask the models (in priority order) for a review and save it. Returns
-    the file's path, or None if no model answered."""
+    the file's path, or None if no model answered.
+
+    Each model gets one more call after a transient failure
+    (cloud_providers.complete_retrying). All of it within REVIEW_DEADLINE,
+    as background work that gives way to the scan loop's calls - the
+    review shares the call slot and the panel's worker thread."""
+    import cloud_providers
     prompt = build_prompt(paper, shadows, panel_scores)
+    with cloud_providers.budget(REVIEW_DEADLINE, background=True):
+        return _ask_for_review(providers, prompt, log)
+
+
+def _ask_for_review(providers, prompt, log):
+    import cloud_providers
     for model, provider in providers:
-        text = provider.complete(prompt)
+        left = cloud_providers.time_left()
+        if left is not None and left < cloud_providers.MIN_CALL_SECONDS:
+            break
+        text = cloud_providers.complete_retrying(provider, prompt, log=log)
         if text and text.strip():
             os.makedirs(REVIEW_DIR, exist_ok=True)
             path = os.path.join(REVIEW_DIR, f"review-{now_local():%Y-%m-%d}.md")
