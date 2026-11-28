@@ -134,9 +134,14 @@ opinion - so it's set per source: the chip on each dashboard source row
   automated clients, not an app bug. Its feed has no summaries either, so
   such a story reaches the model as its headline alone (see
   `ai_engines.md`) - it used to be dropped unread.
-- A site that answers an article page with 401/403 (FT 403s and
-  MarketWatch 401s the VM) is left alone for `BLOCKED_HOST_SECONDS` (6h)
-  and named once in the journal, not once per story (`_block_host`). After
+- A site that answers article pages with 401/403 (FT 403s and
+  MarketWatch 401s the VM) `REFUSALS_BEFORE_BLOCK` (2) times in a row is
+  left alone for `BLOCKED_HOST_SECONDS` (6h) and named once in the journal,
+  not once per story (`_refused`). The first refusal is logged like any
+  other HTTP error; a page read from the site in between starts the count
+  again. The site counted is the one that refused, after redirects (the
+  response URL), not the feed link's host - a finance.yahoo.com link that
+  redirects to a paywalled publisher pauses the publisher, not Yahoo. After
   the pause one page is tried again; a refusal then extends the pause
   silently, a success clears it. Those stories are still analysed, on the
   feed's headline and summary (both the FT and MarketWatch feeds carry a
