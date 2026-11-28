@@ -153,7 +153,7 @@ def main():
                        ("By prompt version", "by_prompt"),
                        ("By event type", "by_event_type"),
                        ("By news source", "by_source"),
-                       ("By screener verdict", "by_screener")):
+                       ("By screener verdict (removed, old trades)", "by_screener")):
         print(f"\n  {label}:")
         for name, row in stats[key].items():
             print(f"    {name:<18} {row['trades']:>3} trades  "
