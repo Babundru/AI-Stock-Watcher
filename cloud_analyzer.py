@@ -1,4 +1,5 @@
 import config
+import cloud_providers
 from cloud_providers import PROVIDERS
 from llm_prompts import PROMPT_VERSION, AnalysisUnavailable, build_market_prompt, parse_json_response
 
@@ -15,6 +16,14 @@ JSON_ONLY_SYSTEM_PROMPT = (
 # handing every article to a pricier fallback. Only a failed call is worth
 # repeating: a call that returned something is never sent twice.
 MODEL_ATTEMPTS = 2
+
+# Seconds one article may spend on the models in total - every attempt and
+# fallback, and the waits for the call slot the panel shares - before it is
+# given up for this pass (and retried at a later one, like any failure).
+# Without it a hung provider cost an article up to models x attempts x the
+# request timeout, and the scan loop, which shows progress only between
+# articles, passed the watchdog's limit (#6).
+ARTICLE_DEADLINE = 300
 
 
 class CloudAnalyzer:
@@ -79,12 +88,23 @@ class CloudAnalyzer:
         the request moves on. A call that came back - even with a reply
         that wasn't JSON - is already paid for, so it is not repeated;
         that model just yields this one request to the next.
+
+        All of it within ARTICLE_DEADLINE: once that has run out no further
+        call is made, and the article fails like any other.
         """
+        with cloud_providers.budget(ARTICLE_DEADLINE):
+            return self._ask_models(prompt)
+
+    def _ask_models(self, prompt):
         for i, (model, provider) in enumerate(self.providers):
+            if self._out_of_time():
+                return None, None
             for attempt in range(1, MODEL_ATTEMPTS + 1):
                 text = provider.complete(prompt, system=JSON_ONLY_SYSTEM_PROMPT)
                 if text is not None:
                     break
+                if self._out_of_time():
+                    return None, None
                 if attempt < MODEL_ATTEMPTS:
                     self._log(f"   ↪ {model} failed - retrying it "
                               f"(attempt {attempt + 1} of {MODEL_ATTEMPTS})")
@@ -97,6 +117,14 @@ class CloudAnalyzer:
                           else "gave no usable reply")
                 self._log(f"   ↪ {model} {reason} - trying {nxt}")
         return None, None
+
+    def _out_of_time(self):
+        left = cloud_providers.time_left()
+        if left is None or left >= cloud_providers.MIN_CALL_SECONDS:
+            return False
+        self._log(f"   ↪ no reply within {ARTICLE_DEADLINE // 60} min - skipping the article "
+                  f"for this pass")
+        return True
 
     def analyze_article(self, company, article, open_markets, portfolio_tickers=None):
         """The analysis dict, or None if the article isn't relevant (or has
