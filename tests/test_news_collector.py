@@ -296,6 +296,41 @@ class FeedFallbackTest(unittest.TestCase):
         self.assertLess(responses[-1].read, news_collector.MAX_DOWNLOAD_BYTES + 8192 + 1)
 
 
+class FeedCharsetTest(unittest.TestCase):
+    """A wrong charset in the HTTP header must not override the encoding the
+    feed declares itself (curly quotes coming out as "â€™")."""
+
+    TITLE = "Acme’s café — “deal”"
+
+    def body(self, declaration='<?xml version="1.0" encoding="utf-8"?>', encoding='utf-8'):
+        return (f'{declaration}<rss version="2.0"><channel><title>t</title><item>'
+                f'<title>{self.TITLE}</title><link>https://news.example.com/a</link>'
+                f'</item></channel></rss>').encode(encoding)
+
+    def title(self, body, content_type):
+        feed = news_collector._parse_feed(body, content_type, "https://feeds.example.com/x")
+        return feed.entries[0].title
+
+    def test_declared_utf8_wins_over_a_wrong_header_charset(self):
+        for content_type in ('text/xml; charset=ISO-8859-1', 'text/xml; charset=windows-1252',
+                             'application/rss+xml; charset=windows-1252',
+                             'application/rss+xml; charset=iso-8859-2'):
+            with self.subTest(content_type=content_type):
+                self.assertEqual(self.title(self.body(), content_type), self.TITLE)
+
+    def test_header_charset_still_counts_without_a_declaration(self):
+        title = "Acme Łódź deal"
+        body = (f'<rss version="2.0"><channel><title>t</title><item><title>{title}</title>'
+                f'<link>https://news.example.com/a</link></item></channel></rss>').encode('iso-8859-2')
+        feed = news_collector._parse_feed(body, 'application/rss+xml; charset=iso-8859-2', "https://x/f")
+        self.assertEqual(feed.entries[0].title, title)
+
+    def test_a_missing_header_is_still_filled_in(self):
+        feed = news_collector._parse_feed(self.body(), '', "https://x/f")
+        self.assertEqual(feed.entries[0].title, self.TITLE)
+        self.assertFalse(feed.get('bozo'))
+
+
 class BlockedHostTest(unittest.TestCase):
     """A site that 403s/401s article pages (FT, MarketWatch) is not asked
     for every one of its stories, and is mentioned once, not per story."""

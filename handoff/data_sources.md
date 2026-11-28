@@ -36,7 +36,11 @@ come from" are the two halves of the same discovery pipeline).
    timeout and the `MAX_DOWNLOAD_BYTES` cap; feedparser is only ever handed
    bytes, never a URL to fetch itself. Whichever request worked is tried
    first next scan. A server that sends no Content-Type (Business Wire, at
-   times) has feed-looking bytes parsed as XML.
+   times) has feed-looking bytes parsed as XML. When the feed declares its
+   own encoding (`<?xml ... encoding=...?>`), the header's charset is
+   dropped before feedparser sees it (`_parse_feed`): under RFC 3023 a
+   wrong HTTP charset (a UTF-8 feed labelled windows-1252) would override
+   the declaration and turn curly quotes into `â€™`.
 
    A feed's failure is printed once, on the first scan of a run of
    failures, not every scan. A feed that returns no entries - an HTTP error

@@ -68,12 +68,24 @@ def _looks_like_feed(body):
     return head.startswith(b'<?xml') or b'<rss' in head or b'<feed' in head or b'<rdf:rdf' in head
 
 
+_XML_DECLARED_ENCODING = re.compile(rb'^(?:\xef\xbb\xbf)?\s*<\?xml[^>]*\bencoding\s*=', re.I)
+
+
 def _parse_feed(body, content_type, url):
     """feedparser over downloaded bytes. A server that sends no Content-Type
     (Business Wire, at times) got the document flagged "no Content-type
-    specified"; bytes that look like a feed are XML, so say so."""
+    specified"; bytes that look like a feed are XML, so say so.
+
+    When the document declares its own encoding (<?xml ... encoding=...?>),
+    the header's charset is dropped: feedparser follows RFC 3023, where an
+    HTTP charset overrides the declaration, and a server that labels a
+    UTF-8 feed "charset=windows-1252" then garbled every curly quote into
+    "â€™". The document knows its encoding better than the server's
+    default. Without a declaration the header's charset is kept."""
     if not content_type and _looks_like_feed(body):
         content_type = 'application/xml'
+    elif content_type and ';' in content_type and _XML_DECLARED_ENCODING.match(body[:512]):
+        content_type = content_type.split(';', 1)[0].strip()
     headers = {'content-location': url}
     if content_type:
         headers['content-type'] = content_type
