@@ -458,6 +458,12 @@ class NewsCollector:
         # Feed URL -> scans in a row it returned no entries (see
         # FEED_DEAD_AFTER_SCANS). Bounded by the number of sources.
         self._feed_misses = {}
+        # Feed URLs whose last fetch raised (an HTTP error, a page that isn't
+        # a feed): a run of errors is said once, on its first. Kept apart
+        # from _feed_misses, which counts empty answers too - a feed that
+        # was empty and then broke would never have said its error.
+        # Bounded by the number of sources.
+        self._feed_erroring = set()
         # Feed URLs that answer the plain request rather than the browser
         # one (see _load_feed). Bounded by the number of sources.
         self._plain_feeds = set()
@@ -968,11 +974,13 @@ class NewsCollector:
             # then quiet until it answers again, or until it has failed
             # FEED_DEAD_AFTER_SCANS times and _note_feed reports it dead. A
             # line every scan was ~900 journal lines a day per broken feed.
-            if not self._feed_misses.get(feed_url):
+            if feed_url not in self._feed_erroring:
+                self._feed_erroring.add(feed_url)
                 print(f"✗ Feed {source_name} failed ({_feed_error(e)}): {feed_url[:80]} - "
                       f"not repeated while it keeps failing")
             self._note_feed(feed_url, source_name, False)
             return []
+        self._feed_erroring.discard(feed_url)
         self._note_feed(feed_url, source_name, bool(feed.entries))
         try:
             return self._feed_to_articles(feed, source_name, limit, match, scrape)
