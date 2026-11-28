@@ -331,6 +331,12 @@
   details.rules > summary .chev { transition: transform .2s var(--ease); color: var(--text-3); }
   details.rules[open] > summary .chev { transform: rotate(180deg); }
   details.rules[open] > summary { margin-bottom: 14px; }
+  /* A flush card that folds: its title is the summary, chevron at the end. */
+  details.fold > summary { list-style: none; cursor: pointer; padding-bottom: 12px; margin-bottom: 0; }
+  details.fold > summary::-webkit-details-marker { display: none; }
+  details.fold > summary .chev { margin-left: auto; transition: transform .2s var(--ease); color: var(--text-3); }
+  details.fold[open] > summary .chev { transform: rotate(180deg); }
+  details.fold[open] > summary { padding-bottom: 4px; }
   .field-label { font-size: 12px; color: var(--text-2); font-weight: 700; margin-bottom: 8px; display: flex; gap: 6px; align-items: baseline; }
   .field-label b { color: var(--text); }
   .hint { font-size: 12px; color: var(--text-3); line-height: 1.45; margin-top: 7px; }
@@ -643,6 +649,9 @@
           <div class="activity"><span class="dot" id="activity-dot"></span><span id="activity">Idle</span><span class="scan-timer num" id="scan-timer" role="timer" title="Time left until the next scan" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><circle class="track" cx="8" cy="8" r="6"/><circle class="left" id="scan-timer-ring" cx="8" cy="8" r="6" pathLength="100" stroke-dasharray="100"/></svg><span id="scan-timer-text">0:00</span></span></div>
         </div>
 
+        <!-- The paper account's graphs live on the home page; loadPaper fills them. -->
+        <div id="pp-accounts"></div>
+
         <div class="alerts-layout">
           <div class="alerts-side">
             <details class="card rules" id="rules">
@@ -737,17 +746,19 @@
             <div class="stat"><div class="n" id="pp-stat-open">—</div><div class="l">Open positions</div></div>
           </div>
           <div class="note" id="pp-warn" style="display:none;"></div>
-          <div id="pp-accounts"></div>
           <div class="card flush">
             <div class="card-title">Open positions <span class="sub">marked to live prices, not yet in the record</span></div>
             <div class="status-msg err" id="pp-sell-msg" role="alert" style="display:none; padding:0 16px 10px;"></div>
             <div class="rows" id="pp-open-body"></div>
           </div>
-          <div class="card flush">
-            <div class="card-title">Closed trades <span class="sub">the record, after spreads, fees and <span id="pp-cost">0.20%</span> other costs</span></div>
+          <details class="card flush fold" id="pp-closed-card">
+            <summary class="card-title">Closed trades <span class="sub" id="pp-closed-count"></span>
+              <svg class="i chev"><use href="#i-chev"/></svg>
+            </summary>
+            <div class="hint" style="padding:0 16px 8px;">The record, after spreads, fees and <span id="pp-cost">0.20%</span> other costs.</div>
             <div class="hint" id="pp-excluded-note" style="display:none; padding:0 16px 8px;"></div>
             <div class="rows" id="pp-closed-body"></div>
-          </div>
+          </details>
           <div class="card flush" id="pp-skip-card" style="display:none;">
             <div class="card-title">Skipped trades <span class="sub" id="pp-skip-sub"></span></div>
             <div class="hint" style="padding:0 16px 8px;">Signals the entry rules turned down, followed as if they had been traded. A rule whose skipped trades would have made money is keeping the app out of winners.</div>
@@ -1123,6 +1134,7 @@ function showView(view) {
   document.title = VIEW_TITLES[view] + ' · Stocks AI';
   if (location.hash.slice(1) !== view) history.replaceState(null, '', '#' + view);
   window.scrollTo(0, 0);
+  if (view === 'alerts') loadPaper();   // the paper graphs are on the home page
   if (view === 'portfolio') loadPortfolio();
   if (view === 'sources') loadSources();
   if (view === 'keywords') loadKeywords();
@@ -1151,7 +1163,7 @@ window.addEventListener('scroll', () => $('#topbar').classList.toggle('scrolled'
 let lastPfHistory = null;
 function redrawCharts() {
   if (lastPfHistory && !$('#pane-holdings').hidden) drawPortfolioChart(lastPfHistory);
-  if (!$('#paper-section').hidden) redrawAccountCharts();
+  if ($('#view-alerts').classList.contains('active')) redrawAccountCharts();
 }
 let resizeTimer;
 window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(redrawCharts, 120); });
@@ -1375,6 +1387,12 @@ loadWatches();
 
 setInterval(pollState, 2000);
 pollState();
+
+// The home page's paper graphs: refreshed while they're on screen, as often
+// as the data behind them changes (the watch check marks prices every 5 min).
+setInterval(() => {
+  if (!document.hidden && $('#view-alerts').classList.contains('active')) loadPaper();
+}, 5 * 60000);
 
 loadEngine();
 
@@ -1649,17 +1667,30 @@ function pctClass(v) {
   return v >= 0 ? 'up' : 'down';
 }
 
+// Two answers, so the graph never waits on a price download: the first is
+// valued at the last watch check's prices (instant), the second at live ones
+// (a Yahoo call, cached a minute server-side). Each is drawn as it lands; an
+// answer from an older load is dropped.
+let paperLoad = 0;
 async function loadPaper() {
-  let d;
-  try {
-    d = await (await fetch('/api/paper')).json();
-  } catch (e) { return; }
+  const load = ++paperLoad;
+  for (const url of ['/api/paper', '/api/paper?live=1']) {
+    let d;
+    try {
+      d = await (await fetch(url)).json();
+    } catch (e) { continue; }
+    if (load !== paperLoad) return;
+    renderPaper(d);
+    if (!d || d.enabled === false) return;
+  }
+}
 
+function renderPaper(d) {
   // Paper trading switched off: no tab for it, and back to the holdings.
   const enabled = !!d && d.enabled !== false;
   $('#seg-paper-btn').hidden = !enabled;
   $('#pf-seg').hidden = !enabled;
-  if (!enabled) { if (pfPane === 'paper') showPane('holdings'); return; }
+  if (!enabled) { if (pfPane === 'paper') showPane('holdings'); renderAccounts([]); return; }
   $('#pp-cost').textContent = ((d.cost_pct || 0) * 100).toFixed(2) + '%';
 
   const s = d.stats;
@@ -1753,6 +1784,7 @@ async function loadPaper() {
   const REASONS = {target_hit: 'Target hit', stop_loss: 'Stop-loss', trailing_stop: 'Trailing stop', news_reversal: 'News reversal', horizon_expired: 'Time stop', max_age: 'Age limit', max_postponed: 'Postpone limit', manual: 'Closed manually', no_price: 'No price'};
   const cb = $('#pp-closed-body');
   const closed = d.closed_recent || [];
+  $('#pp-closed-count').textContent = closed.length ? String(closed.length) : '';
   cb.innerHTML = closed.length ? closed.map(t => {
     const isShort = t.direction === 'SHORT';
     return `<div class="row-item${t.excluded ? ' excluded' : ''}">
