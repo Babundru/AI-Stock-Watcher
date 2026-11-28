@@ -10,6 +10,40 @@ them before pasting (bash reads a literal `<zone>` as a redirect).
 
 ---
 
+## 2026-11-15: stalled on every start, 10 watchdog restarts (issue #6)
+
+### What it looked like
+
+From 18:28 to 23:48 UTC (a Sunday) every process stalled within its first
+few minutes and never finished a scan; the systemd watchdog restarted it 10
+times (restart counter 3 -> 13), so the app was down for ~5.5 hours.
+
+### Diagnosis (likely, not confirmed)
+
+The AI calls. One model request at a time (`cloud_providers._CALL_LOCK`),
+each up to `REQUEST_TIMEOUT` (120s), the SDKs' default `max_retries=2`, and a
+4-model fallback list: with the provider hanging one article could block the
+scan loop for ~4 x 3 x 120s = 24 min (more with `MODEL_ATTEMPTS`), the panel
+thread holding the same lock added to it, and the loop beats only between
+articles, so it passed `LOOP_STALL_LIMIT` (30 min). It couldn't be confirmed
+because Cloud AI errors went only to the dashboard log, not to journald.
+
+### Changes
+
+- SDK clients: `max_retries=0`.
+- `cloud_analyzer.ARTICLE_DEADLINE`: 5 minutes per article across every
+  model, attempt and wait for the call slot; then the article fails for
+  this pass.
+- The call lock became a gate with bounded waits where the panel (background
+  work, `PANEL_DEADLINE` 4 min per alert) gives way to the scan loop.
+- The panel went from five agents to three (#12): fewer calls holding the
+  slot.
+- Cloud AI errors also go to stdout (journald), rate-limited to once per
+  model and kind per 10 minutes. Next time: `journalctl -u <service> --since
+  ... | grep "Cloud AI"`.
+
+---
+
 ## 2026-10-31: app frozen while `active` - the leak found
 
 ### What it looked like

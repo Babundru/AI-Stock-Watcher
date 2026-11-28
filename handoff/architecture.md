@@ -91,11 +91,16 @@ dashboard's Logs tab before assuming the loop is stuck. The per-cycle
 **Watchdog**: `server.py` pings systemd (`WatchdogSec`) while
 `backend.loop_stalled()` is false. The loop beats in `_sleep`, at each article
 and at the top of each scan; anything that can block it for over 30 minutes
-without one of those gets the service restarted.
+without one of those gets the service restarted. A cloud-analysed article
+is bounded to `cloud_analyzer.ARTICLE_DEADLINE` (5 min) of model calls and
+waits for the shared call slot, so a hung provider can't do that (#6; see
+`ai_engines.md`, "Cloud call limits").
 
 `cloud_providers.py: _log` used to do both (print *and* callback), which
 put every AI prompt preview and response into the journal as well as the
-dashboard. It now prints only when there is no callback. Don't add new
+dashboard. It now prints only when there is no callback. Cloud AI *errors*
+are the exception: they also go to stdout, at most once per model and kind
+of error per 10 minutes, so an outage shows in the journal. Don't add new
 unconditional `print()`s on a per-article path: on the VM they are journal
 writes against a disk with ~45 write IOPS.
 
@@ -122,7 +127,7 @@ main.py              StockAppBackend - the scan loop, orchestrates everything be
 │   └── paper_account.py     The ledger replayed as a $ account per risk level: sizing, cash, graphs
 ├── broker.py              The paper trades mirrored on an IBKR paper account, real fills vs simulated (data/broker_orders.json)
 ├── shadow_trades.py       Skipped trades: refused signals followed as if traded (data/shadow_trades.json)
-├── panel.py               Agent panel in shadow mode: five agents vote on each alert (data/panel_votes.json)
+├── panel.py               Agent panel in shadow mode: three agents vote on each alert (data/panel_votes.json)
 ├── weekly_review.py       Weekly reviewer: proposed rule changes for approval (data/reviews/)
 ├── price_lookup.py        Batched yfinance quote lookup, shared by watch-checking + portfolio summary
 └── portfolio_history.py  Reconstructs daily portfolio value history via yfinance (server.py only)
