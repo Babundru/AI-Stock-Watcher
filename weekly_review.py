@@ -26,7 +26,7 @@ TUNABLE = ("MIN_IMPACT", "MIN_CONFIDENCE", "ALLOW_SHORTS", "SHORT_MIN_IMPACT",
            "EXHAUSTED_ATR_MULT", "EXHAUSTED_MAX_ATR_MULT", "AGAINST_NEWS_ATR_MULT",
            "REPORTED_MOVE_MAX_PCT", "MERGER_ARB", "SKIP_INTRADAY", "ENTRY_DELAY_AFTER_OPEN_MIN",
            "ENTRY_WAIT_FOR_SESSION", "QUEUED_SKIP_EVENT_TYPES",
-           "MIN_MARKET_CAP_USD", "MIN_DAILY_TURNOVER_USD", "SCREENER_MODE", "PAPER_RISK_PCT")
+           "MIN_MARKET_CAP_USD", "MIN_DAILY_TURNOVER_USD", "PAPER_RISK_PCT")
 
 PROMPT = """You are reviewing a news-driven paper-trading strategy, as its weekly reviewer. Below
 are its results to date. Propose rule changes a human should consider - or none, if the data does
@@ -81,8 +81,7 @@ def _groups(stats):
                        ("by_direction", "direction"), ("by_impact", "impact"),
                        ("by_event_type", "event type"), ("by_horizon", "horizon"),
                        ("by_reason", "exit reason"), ("by_confidence", "AI confidence"),
-                       ("by_model", "model"), ("by_source", "news source"),
-                       ("by_screener", "screener verdict")):
+                       ("by_model", "model"), ("by_source", "news source")):
         rows = stats.get(key) or {}
         if rows:
             lines.append(f"By {label}: " + "; ".join(

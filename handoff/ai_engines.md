@@ -105,15 +105,18 @@ salience-weighted regex scorer (see `data_sources.md` for its algorithm),
 returning the same shape but computed from `data/keywords.json` weights
 instead of model reasoning.
 
-## Screener, agent panel, weekly reviewer (Oct 2026; issues #11, #12)
+## Screener (removed), agent panel, weekly reviewer (Oct 2026; issues #11, #12)
 
-- **Screener** (`main._screen`, `SCREENER_MODE`): the keyword engine's
-  relevance test run in front of the model. Default `shadow` - it decides
-  nothing, its verdict is counted (`stats.json`: `screened`,
-  `screened_out`, `screener_missed_alerts`) and recorded on every trade as
-  `screened_out`. `on` skips the model for what it rejects. On headlines
-  alone it would have dropped 38 of the 52 past trades, so don't switch it
-  on before its shadow record says otherwise.
+- **Screener - removed (Nov 2026, issue #11).** The keyword engine's
+  relevance test ran in shadow in front of the model (`SCREENER_MODE`) and
+  had it backwards: of 36 trades with a verdict, the 23 it would have passed
+  made -2.49% each (26% won), the 13 it would have dropped +0.57% (54%
+  won). `SCREENER_MODE`, `main._screen` and its `stats.json` counters are
+  gone; `keyword_analyzer.py` stays as the "Keyword" analysis engine. Trades
+  from that period still carry `screened_out`, and `paper_report.py` shows
+  their split ("By screener verdict (removed, old trades)") from those
+  records alone. A small-model "is this a company event?" pass was not
+  built: it would add a model call per article.
 - **Agent panel** (`panel.py`, `PANEL_MODE`, default `shadow`): for every
   alert that reaches the price check, five short calls - catalyst analyst,
   "priced-in" skeptic (gets the price context the screening prompt never
