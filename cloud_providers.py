@@ -137,8 +137,60 @@ REQUEST_TIMEOUT = 120
 
 # The SDKs retry a failed request twice by default, each try up to
 # REQUEST_TIMEOUT: with a hung provider one call could cost six minutes. The
-# fallback model list (and CloudAnalyzer.MODEL_ATTEMPTS) is the retry.
+# fallback model list (and CloudAnalyzer.MODEL_ATTEMPTS) is the retry; the
+# panel and the weekly review retry through complete_retrying() below.
 MAX_RETRIES = 0
+
+# complete_retrying(): one more call to the same model after a transient
+# failure (a timeout, a dropped connection, a rate limit, a 5xx), RETRY_PAUSE
+# seconds later - never after a refused key or a 4xx, which would only fail
+# again, and never past the thread's budget (see `budget`), so a retry
+# can't hold up the scan loop any longer than the caller's deadline allows.
+SAME_MODEL_RETRIES = 1
+RETRY_PAUSE = 2
+_TRANSIENT_KINDS = ('rate', 'timeout', 'connection')
+_TRANSIENT_STATUSES = (408, 409, 429)
+
+
+def _note_failure(kind):
+    """Remember, for this thread, why its last call failed."""
+    _context.last_error = kind
+
+
+def _is_transient(kind):
+    if kind in _TRANSIENT_KINDS:
+        return True
+    if isinstance(kind, str) and kind.startswith('status '):
+        try:
+            code = int(kind.split()[1])
+        except (IndexError, ValueError):
+            return False
+        return code >= 500 or code in _TRANSIENT_STATUSES
+    return False
+
+
+def complete_retrying(provider, prompt, system=None, retries=None, log=None):
+    """provider.complete(), tried once more (SAME_MODEL_RETRIES) when it
+    failed transiently and the thread's budget leaves room for another
+    call. The panel and the weekly review use it; CloudAnalyzer has its
+    own MODEL_ATTEMPTS. Returns the text, or None."""
+    retries = SAME_MODEL_RETRIES if retries is None else retries
+    for attempt in range(retries + 1):
+        _context.last_error = None
+        text = (provider.complete(prompt) if system is None
+                else provider.complete(prompt, system=system))
+        if text is not None:
+            return text
+        kind = getattr(_context, 'last_error', None)
+        if attempt >= retries or not _is_transient(kind):
+            return None
+        left = time_left()
+        if left is not None and left < RETRY_PAUSE + MIN_CALL_SECONDS:
+            return None
+        if log:
+            log(f"   ↪ {getattr(provider, 'model', 'model')} failed ({kind}) - retrying it once")
+        time.sleep(RETRY_PAUSE)
+    return None
 
 # Most tokens one reply may use. The prompt asks for step-by-step reasoning
 # before the verdict, and on a reasoning model the hidden reasoning counts
@@ -178,6 +230,7 @@ class BaseCloudProvider:
     def _error(self, kind, msg):
         """A failed call: to the log as usual, and to stdout (journald) too,
         rate-limited - only the error, never a prompt or a response."""
+        _note_failure(kind)
         self._log(msg)
         if self.log_callback:
             _print_error((self.model, kind), f"{msg} [{self.model}]")
