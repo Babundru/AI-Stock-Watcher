@@ -470,6 +470,13 @@ MAX_OPEN_POSITIONS = 20
 # positions on every watch check, so this is a memory bound too.
 MAX_SHADOW_POSITIONS = 20
 
+# A tighter stop loss followed alongside the live one, on the same positions
+# (tight_stop.py, issue #10): each position gets a twin run through the same
+# exits with its stop capped at this instead of STOP_LOSS_PCT, the first-day
+# multiplier applied on top as live. Only reported (paper_report.py, the
+# Paper view) - the live STOP_LOSS_PCT is not affected. 0 turns it off.
+TIGHT_STOP_PCT = 0.03
+
 # --- SHORT SELLING ---
 # Whether negative news on a stock you don't own opens a SHORT position
 # (sell a CFD short, buy it back on the cover signal) and records it in the
@@ -691,6 +698,7 @@ USER_SETTINGS = {
     "ENTRY_WAIT_FOR_SESSION": _BOOL,
     "QUEUED_SKIP_EVENT_TYPES": _STR,
     "FIRST_DAY_STOP_MULT": _FLOAT,
+    "TIGHT_STOP_PCT": _FLOAT,
     "SKIP_INTRADAY": _BOOL,
     "MAX_OPEN_POSITIONS": _INT,
     "ALLOW_SHORTS": _BOOL,

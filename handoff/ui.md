@@ -82,7 +82,10 @@ stored one, `clear_api_key: true` removes the key.
   it's split from `summary`).
 - Paper trading (`loadPaper`, on-demand): `GET /api/paper`, which also
   carries `skipped` - the `shadow_trades.py` overview, rendered by
-  `renderSkipped` as a per-rule "Skipped trades" card under Closed trades.
+  `renderSkipped` as a per-rule "Skipped trades" card under Closed trades,
+  and `tight_stop` - `TightStopBook.summary()`, rendered by
+  `renderTightStop` as a "Tighter stop" card (live vs the tighter-stop
+  twin on the same positions) below it, hidden until one has closed.
   No extra price call: its figures are from the last watch check.
 - Sources/Keywords tabs also load on-demand via their respective
   `GET /api/{sources,keywords}`.

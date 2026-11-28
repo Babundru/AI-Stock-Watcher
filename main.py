@@ -14,6 +14,7 @@ from watch_manager import WatchManager
 from paper_trader import PaperTrader
 from broker import Broker
 from shadow_trades import ShadowBook
+from tight_stop import TightStopBook
 from source_manager import article_trust, OPINION
 import costs
 import fills
@@ -164,6 +165,9 @@ class StockAppBackend:
         # traded, so the rules themselves can be judged - see
         # shadow_trades.py. Part of the paper record, so the same switch.
         self.shadows = ShadowBook(cost_pct=PAPER_COST_PCT) if PAPER_TRADING else None
+        # A tighter stop followed on the live positions themselves, for
+        # comparison only - see tight_stop.py. Same switch.
+        self.tight_stops = TightStopBook(cost_pct=PAPER_COST_PCT) if PAPER_TRADING else None
         # The paper trades mirrored on an IBKR paper account, to check the
         # simulated fills against real ones - see broker.py. Follows the
         # paper ledger, so needs it on.
@@ -272,6 +276,8 @@ class StockAppBackend:
             self.paper.cost_pct = config.PAPER_COST_PCT
         if self.shadows:
             self.shadows.cost_pct = config.PAPER_COST_PCT
+        if getattr(self, 'tight_stops', None):
+            self.tight_stops.cost_pct = config.PAPER_COST_PCT
         self.log(f"Settings applied: engine = {self.engine_description()}")
 
     def _load_processed_urls(self):
@@ -1406,11 +1412,14 @@ class StockAppBackend:
             return None
         self.log(f"  💱 Exit {fills.describe(fill)}")
 
+        trade = None
         if self.paper:
             trade = self.paper.close_trade(closed, price, benchmark_price, fill)
             if trade:
                 self.log(f"  📒 Paper trade #{len(self.paper.closed())}: "
                          f"{trade['net_pct'] * 100:+.2f}% after costs")
+        if getattr(self, 'tight_stops', None):
+            self._settle_tight_stop(closed, trade, price, now)
         if getattr(self, 'broker', None):
             self.broker.close_position(closed, reason, price)
 
@@ -1447,6 +1456,19 @@ class StockAppBackend:
             except Exception as e:
                 self.log(f"  (alert view update failed: {e})")
         return price
+
+    def _settle_tight_stop(self, watch, trade, price, now):
+        """Book the closed position's tighter-stop twin (tight_stop.py) next
+        to its live result. Never allowed to get in the way of the close."""
+        try:
+            record = self.tight_stops.settle(watch, trade, price, now)
+        except Exception as e:
+            self.log(f"  (tight-stop comparison not recorded: {e})")
+            return
+        if record and record['live_net_pct'] is not None:
+            self.log(f"  🪢 With a {record['cap_pct'] * 100:.0f}% stop cap: "
+                     f"{record['tight_net_pct'] * 100:+.2f}% ({record['tight_reason']}) vs "
+                     f"{record['live_net_pct'] * 100:+.2f}% live")
 
     def close_watch_manually(self, watch_id):
         """User-initiated exit - the "Sell" button on an open paper
@@ -1551,10 +1573,17 @@ class StockAppBackend:
         # This pass's in-session prices of the open positions, for the paper
         # account's marked-to-market graph (PaperTrader.record_marks).
         marks = {}
+        tight = getattr(self, 'tight_stops', None)
         for watch in open_watches:
             ticker = watch['ticker']
             self._seed_last_price(watch)
-            seen = self._run_bars(watch, bars.get(ticker) or [], now, cost)
+            # The tighter-stop twin (tight_stop.py) reads the same bars, so
+            # it costs no request of its own; it is saved with the watch.
+            on_bar = None
+            if tight and tight.attach(watch):
+                def on_bar(row, when, in_session, watch=watch):
+                    tight.step(watch, row, cost, when, in_session)
+            seen = self._run_bars(watch, bars.get(ticker) or [], now, cost, on_bar)
             if seen['close'] is not None:
                 if seen['in_session']:
                     marks[watch['id']] = seen['close']
@@ -1634,7 +1663,7 @@ class StockAppBackend:
                 ts, datetime.timezone.utc).isoformat()
 
     @staticmethod
-    def _run_bars(position, rows, now, cost):
+    def _run_bars(position, rows, now, cost, on_bar=None):
         """Put the 1-minute bars `position` hasn't seen yet through its exit
         rules, oldest first, stopping at the first exit. Mutates `position`
         (stop ratchet, last_bar_ts, last_price, last_price_at).
@@ -1647,6 +1676,9 @@ class StockAppBackend:
         they are a handful of shares at a spread no real exit would cross,
         and an overnight gap is still there at the open - the first price
         the position could really have got.
+
+        `on_bar(bar, when, in_session)` is called with each bar the exit
+        rules are about to read, before they read it (tight_stop.py).
 
         Returns {'reason', 'price' (the exit's trigger level), 'reached'
         (target just reached), 'close', 'low', 'high' (of the bars seen),
@@ -1692,6 +1724,8 @@ class StockAppBackend:
             out.update(close=c, in_session=True)
             position['last_price'] = c
             position['last_price_at'] = when.isoformat()
+            if on_bar:
+                on_bar((o, h, l, c), when, in_session)
             reason, level, reached = strategy.update_exit_bar(position, (o, h, l, c), cost, when)
             out['reached'] = out['reached'] or reached
             if reason:
