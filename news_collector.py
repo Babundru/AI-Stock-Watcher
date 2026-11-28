@@ -35,15 +35,19 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 # feedparser fetches URLs itself through urllib, with no timeout at all, so
-# one unresponsive feed host could park the scan thread indefinitely. Feeds
-# are normally fetched through our own session (which has a timeout) and only
-# handed to feedparser as bytes; this default covers the fallback where
-# feedparser is asked to fetch the URL itself. requests sets explicit
-# timeouts and is unaffected.
+# one unresponsive feed host could park the scan thread indefinitely. Nothing
+# here asks it to any more - every feed is downloaded through our own session
+# (timeout, size cap) and handed to feedparser as bytes - but the default
+# stays as a backstop for any urllib call. requests sets explicit timeouts
+# and is unaffected.
 if socket.getdefaulttimeout() is None:
     socket.setdefaulttimeout(30)
 
 FEED_ACCEPT = 'application/rss+xml, application/atom+xml, application/xml;q=0.9, text/xml;q=0.9, */*;q=0.8'
+
+
+class FeedUnreadable(Exception):
+    """A feed download that came back, but not as a feed."""
 
 
 def _strip_html(text):
@@ -62,6 +66,36 @@ def _looks_like_feed(body):
     """Whether fetched bytes are an RSS/Atom document rather than HTML."""
     head = body[:2048].lstrip().lower()
     return head.startswith(b'<?xml') or b'<rss' in head or b'<feed' in head or b'<rdf:rdf' in head
+
+
+def _parse_feed(body, content_type, url):
+    """feedparser over downloaded bytes. A server that sends no Content-Type
+    (Business Wire, at times) got the document flagged "no Content-type
+    specified"; bytes that look like a feed are XML, so say so."""
+    if not content_type and _looks_like_feed(body):
+        content_type = 'application/xml'
+    headers = {'content-location': url}
+    if content_type:
+        headers['content-type'] = content_type
+    return feedparser.parse(body, response_headers=headers)
+
+
+def _feed_error(error):
+    """A feed failure in a few words: "HTTP 406", "did not parse: ...",
+    "Timeout"."""
+    status = getattr(getattr(error, 'response', None), 'status_code', None)
+    if status:
+        return f"HTTP {status}"
+    if isinstance(error, FeedUnreadable):
+        return str(error)[:120]
+    return type(error).__name__
+
+
+def _host(url):
+    try:
+        return (urlparse(url or '').hostname or '').lower()
+    except ValueError:
+        return ''
 
 
 def _norm_url(url):
@@ -148,6 +182,16 @@ SCRAPE_CACHE_SIZE = 64
 # every scan.
 SCRAPE_RETRY_SECONDS = 10 * 60
 
+# A site that answers an article page with 401/403 is refusing automated
+# readers or the paywall is up (FT 403s, MarketWatch 401s the VM), not having
+# a bad minute: every one of its stories got a doomed fetch and an error
+# line. Its pages are left alone this long, and the story goes to the model
+# on what its feed gave - the headline and the summary, which the FT and
+# MarketWatch feeds both carry - like any story whose page couldn't be read.
+BLOCKED_HOST_SECONDS = 6 * 3600
+BLOCKING_STATUSES = (401, 403)
+MAX_BLOCKED_HOSTS = 64
+
 # A Nitter instance that failed is left alone this long.
 NITTER_BACKOFF_SECONDS = 30 * 60
 
@@ -186,6 +230,15 @@ BROWSER_HEADERS = {
     'Cache-Control': 'max-age=0',
     'Referer': 'https://www.google.com/'
 }
+
+# The second way a feed is asked for, when the browser disguise above gets an
+# HTTP error or a page that isn't a feed: feedparser's own identity and none
+# of the browser's headers (None drops a session header from the request).
+# It used to be feedparser.parse(url) itself - urllib, no size cap and a 30s
+# timeout - paid on every scan for a feed that rejected both.
+PLAIN_FEED_HEADERS = dict(
+    {k: None for k in BROWSER_HEADERS if k not in ('Accept-Encoding', 'Connection')},
+    **{'User-Agent': getattr(feedparser, 'USER_AGENT', 'feedparser'), 'Accept': FEED_ACCEPT})
 
 # Stop reading a response after this much HTML. Without a cap, a single very
 # large (or deliberately endless) URL would be pulled entirely into memory.
@@ -316,7 +369,10 @@ class NewsCollector:
         # news/rssindex 404s like the US one; topstories still answers.
         ('https://uk.finance.yahoo.com/rss/topstories', 'Yahoo Finance UK'),
         ('https://www.cityam.com/feed/', 'City AM'),
-        ('https://www.euronews.com/rss?level=theme&name=business', 'Euronews Business'),
+        # Euronews Business was dropped in Nov 2026: its feed answers 406 to
+        # the VM on every scan, with browser headers and feedparser's alike
+        # (it still answers a home connection, so the block is on the VM's
+        # address range, not the URL).
     ]
 
     NITTER_INSTANCES = [
@@ -356,7 +412,10 @@ class NewsCollector:
         self.session.headers.update(BROWSER_HEADERS)
         # One poller for every Reddit source: Reddit's feed budget is about
         # one request a minute for the whole app, not per source.
-        self.reddit = RedditPoller()
+        # A subreddit that keeps failing is reported and muted like a feed.
+        self.reddit = RedditPoller(warn=self._warn, dead_after=FEED_DEAD_AFTER_SCANS)
+        # Whether "Reddit sources are off" has been said (_reddit_if_enabled).
+        self._reddit_off_noted = False
         # Set by the scan loop before each scan: the oldest publish time
         # (UTC) still worth fetching, LOOKBACK_MINUTES before the previous
         # scan started. None - the first scan - means LOOKBACK_MINUTES ago.
@@ -365,6 +424,9 @@ class NewsCollector:
         # Filled from the scrape pool's threads, hence the lock.
         self._scraped = collections.OrderedDict()
         self._scraped_lock = threading.Lock()
+        # Host -> time.time() its article pages may be fetched again; see
+        # BLOCKED_HOST_SECONDS. Under _scraped_lock too.
+        self._blocked_hosts = collections.OrderedDict()
         # Nitter instance -> time.time() it may be tried again, and the one
         # that answered last (tried first next time).
         self._nitter_down_until = {}
@@ -372,6 +434,9 @@ class NewsCollector:
         # Feed URL -> scans in a row it returned no entries (see
         # FEED_DEAD_AFTER_SCANS). Bounded by the number of sources.
         self._feed_misses = {}
+        # Feed URLs that answer the plain request rather than the browser
+        # one (see _load_feed). Bounded by the number of sources.
+        self._plain_feeds = set()
         # Optional callback for a dead or recovered feed, so it shows in the
         # dashboard's log as well as the journal. Set by the backend.
         self.on_warning = None
@@ -392,8 +457,9 @@ class NewsCollector:
         cutoff = now - datetime.timedelta(minutes=LOOKBACK_MINUTES)
         return min(cutoff, self.window_start) if self.window_start else cutoff
 
-    def _get(self, url, timeout=15, allow_redirects=True, headers=None):
-        """GET a URL, reading at most MAX_DOWNLOAD_BYTES of the body."""
+    def _get(self, url, timeout=15, allow_redirects=True, headers=None, with_type=False):
+        """GET a URL, reading at most MAX_DOWNLOAD_BYTES of the body. With
+        `with_type`, (body, the response's Content-Type or '')."""
         if edgar.is_edgar_url(url):
             # SEC 403s a browser's User-Agent; it wants one naming the caller.
             headers = dict(headers or {}, **{'User-Agent': config.SEC_USER_AGENT})
@@ -413,7 +479,10 @@ class NewsCollector:
                 if total >= MAX_DOWNLOAD_BYTES:
                     print(f"⚠ Response exceeded {MAX_DOWNLOAD_BYTES // (1024*1024)}MB, truncating: {url[:60]}...")
                     break
-            return b''.join(chunks)
+            body = b''.join(chunks)
+            if with_type:
+                return body, (getattr(response, 'headers', None) or {}).get('Content-Type') or ''
+            return body
         finally:
             response.close()
 
@@ -445,7 +514,11 @@ class NewsCollector:
             print(f"✗ Timeout scraping: {url[:80]}...")
             return None
         except requests.exceptions.HTTPError as e:
-            print(f"✗ HTTP {e.response.status_code} error: {url[:80]}...")
+            status = e.response.status_code
+            if status in BLOCKING_STATUSES:
+                self._block_host(url, status)
+            else:
+                print(f"✗ HTTP {status} error: {url[:80]}...")
             return None
         except ConsentWall:
             print(f"✗ Cookie-consent page instead of the article: {url[:80]}...")
@@ -461,6 +534,25 @@ class NewsCollector:
             # process from ratcheting upward one scan cycle at a time.
             if soup is not None:
                 soup.decompose()
+
+    def _block_host(self, url, status):
+        """Leave a site that refused an article page alone for
+        BLOCKED_HOST_SECONDS. Said once per site, not once per article:
+        after the pause one page is tried again, and a refusal then extends
+        the pause silently."""
+        host = _host(url)
+        if not host:
+            return
+        with self._scraped_lock:
+            known = host in self._blocked_hosts
+            self._blocked_hosts[host] = time.time() + BLOCKED_HOST_SECONDS
+            self._blocked_hosts.move_to_end(host)
+            while len(self._blocked_hosts) > MAX_BLOCKED_HOSTS:
+                self._blocked_hosts.popitem(last=False)
+        if not known:
+            print(f"✗ {host} refuses article pages (HTTP {status}) - not scraping it for "
+                  f"{BLOCKED_HOST_SECONDS // 3600}h; its stories are judged on the feed's "
+                  f"headline and summary")
 
     def _scrape_filing(self, index_url):
         """The text of an 8-K's press release (or of the 8-K itself), from
@@ -481,17 +573,24 @@ class NewsCollector:
     def _scrape_cached(self, url):
         """scrape_article through the scrape cache: a page already scraped
         for an article still waiting to be analysed is not fetched again,
-        nor is one that failed within SCRAPE_RETRY_SECONDS."""
+        nor is one that failed within SCRAPE_RETRY_SECONDS, nor any page on
+        a site that is refusing article requests (see BLOCKED_HOST_SECONDS)."""
         now = time.time()
+        host = _host(url)
         with self._scraped_lock:
             hit = self._scraped.get(url)
             if hit and (hit[1] is not None or now - hit[0] < SCRAPE_RETRY_SECONDS):
                 self._scraped.move_to_end(url)
                 return hit[1]
+            if self._blocked_hosts.get(host, 0) > now:
+                return None
         text = self.scrape_article(url)
         if text:
             text = text[:MAX_CONTENT_CHARS]
         with self._scraped_lock:
+            if text:
+                # Answering again: a later refusal is worth a line again.
+                self._blocked_hosts.pop(host, None)
             self._scraped[url] = (now, text)
             self._scraped.move_to_end(url)
             while len(self._scraped) > SCRAPE_CACHE_SIZE:
@@ -663,6 +762,9 @@ class NewsCollector:
         # budget - and it runs alongside the others as one more job.
         reddit = [s for s in sources if self._is_reddit_source(s)]
         others = [s for s in sources if s not in reddit]
+        reddit = self._reddit_if_enabled(reddit)
+        if not reddit and not others:
+            return []
 
         all_articles = []
         with ThreadPoolExecutor(max_workers=min(len(sources), MAX_SCRAPE_WORKERS)) as pool:
@@ -677,8 +779,21 @@ class NewsCollector:
     def fetch_reddit_posts(self):
         """Poll the enabled Reddit sources alone - what the scan loop does
         between weekend scans (see StockAppBackend._wait)."""
-        reddit = [s for s in self.source_mgr.get_sources(enabled_only=True) if self._is_reddit_source(s)]
+        reddit = self._reddit_if_enabled(
+            [s for s in self.source_mgr.get_sources(enabled_only=True) if self._is_reddit_source(s)])
         return self._poll_reddit(reddit) if reddit else []
+
+    def _reddit_if_enabled(self, sources):
+        """`sources` (the Reddit ones), or none while config.REDDIT_ENABLED
+        is off - said once, not every scan."""
+        if getattr(config, 'REDDIT_ENABLED', False):
+            self._reddit_off_noted = False
+            return sources
+        if sources and not self._reddit_off_noted:
+            self._reddit_off_noted = True
+            print(f"Reddit: {len(sources)} subreddit source(s) not polled - Reddit sources are "
+                  f"off (REDDIT_ENABLED, dashboard Settings)")
+        return []
 
     def _poll_reddit(self, sources):
         """One RedditPoller.poll() over the Reddit `sources`. The poller serves
@@ -811,8 +926,13 @@ class NewsCollector:
         try:
             feed = self._load_feed(feed_url)
         except Exception as e:
-            if not self._feed_is_dead(feed_url):
-                print(f"Error parsing RSS feed {feed_url}: {e}")
+            # Said once, on the first failure of a run of them: the feed is
+            # then quiet until it answers again, or until it has failed
+            # FEED_DEAD_AFTER_SCANS times and _note_feed reports it dead. A
+            # line every scan was ~900 journal lines a day per broken feed.
+            if not self._feed_misses.get(feed_url):
+                print(f"✗ Feed {source_name} failed ({_feed_error(e)}): {feed_url[:80]} - "
+                      f"not repeated while it keeps failing")
             self._note_feed(feed_url, source_name, False)
             return []
         self._note_feed(feed_url, source_name, bool(feed.entries))
@@ -852,27 +972,44 @@ class NewsCollector:
                 pass
 
     def _load_feed(self, feed_url):
-        """Download a feed through the shared session (timeout, browser
-        headers, keep-alive) and hand the bytes to feedparser. Falls back to
-        feedparser's own fetch for a host that rejects those headers - but
-        only then: after a timeout, a connection error or a consent wall a
-        second fetch (30s timeout, no size cap) fails the same way, and it
-        was paid on every scan."""
-        try:
-            body = self._get(feed_url, timeout=15, headers={'Accept': FEED_ACCEPT})
-        except requests.exceptions.HTTPError as e:
-            if self._feed_is_dead(feed_url):
-                # Already reported; a line a scan for weeks helps nobody.
-                return feedparser.FeedParserDict(entries=[])
-            print(f"Feed fetch failed (HTTP {e.response.status_code}) for {feed_url[:60]}, "
-                  f"retrying via feedparser...")
-            return feedparser.parse(feed_url)
-        feed = feedparser.parse(body, response_headers={'content-location': feed_url})
-        body = None
-        if feed.entries or not feed.get('bozo'):
-            return feed
-        print(f"Feed at {feed_url[:60]} did not parse ({feed.get('bozo_exception')}), retrying via feedparser...")
-        return feedparser.parse(feed_url)
+        """Download a feed through the shared session and parse it.
+
+        Asked for with the browser headers first and, when that gets an HTTP
+        error or something that isn't a feed, once more with feedparser's
+        own identity (PLAIN_FEED_HEADERS) - some hosts turn one away and not
+        the other. Both go through _get: timeout, MAX_DOWNLOAD_BYTES cap.
+        Whichever worked is tried first next scan, so a host that needs the
+        plain request costs one fetch a scan, not two. A timeout, a
+        connection error or a consent wall is not retried: the second
+        request would fail the same way. A feed already counted dead gets
+        one request a scan.
+
+        Raises when neither request gives a readable feed - the error
+        _fetch_from_rss counts towards FEED_DEAD_AFTER_SCANS.
+        """
+        plain_first = feed_url in self._plain_feeds
+        modes = (plain_first, not plain_first)
+        if self._feed_is_dead(feed_url):
+            modes = modes[:1]
+        error = None
+        for plain in modes:
+            try:
+                body, content_type = self._get(
+                    feed_url, timeout=15, with_type=True,
+                    headers=PLAIN_FEED_HEADERS if plain else {'Accept': FEED_ACCEPT})
+            except requests.exceptions.HTTPError as e:
+                error = e
+                continue
+            feed = _parse_feed(body, content_type, feed_url)
+            body = None
+            if feed.entries or not feed.get('bozo'):
+                if plain:
+                    self._plain_feeds.add(feed_url)
+                else:
+                    self._plain_feeds.discard(feed_url)
+                return feed
+            error = FeedUnreadable(f"did not parse: {feed.get('bozo_exception')}")
+        raise error
 
     def _feed_to_articles(self, feed, source_name, limit=10, match=None, scrape=True):
         """Turn parsed feed entries into article dicts (see _fetch_from_rss)."""
