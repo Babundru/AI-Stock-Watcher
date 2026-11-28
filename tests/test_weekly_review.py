@@ -73,6 +73,30 @@ class RetryTests(unittest.TestCase):
         patcher = mock.patch.object(weekly_review, 'REVIEW_DIR', tmp.name)
         patcher.start()
         self.addCleanup(patcher.stop)
+        weekly_review.clear_failures()
+        self.addCleanup(weekly_review.clear_failures)
+
+    def test_an_unwritable_failure_file_still_spaces_out_the_tries(self):
+        import builtins
+        real_open = builtins.open
+
+        def refuse(path, mode='r', *a, **k):
+            if 'w' in mode and str(path).endswith(weekly_review.FAILURE_FILE):
+                raise OSError(28, 'No space left on device')
+            return real_open(path, mode, *a, **k)
+
+        with mock.patch('builtins.open', refuse), \
+                mock.patch('builtins.print') as said, \
+                mock.patch.object(weekly_review, '_write_error_said', False):
+            when = SAT
+            for n in range(1, weekly_review.MAX_ATTEMPTS + 1):
+                self.assertEqual(weekly_review.record_failure(when), n)
+                self.assertFalse(weekly_review.due(when + datetime.timedelta(minutes=25)))
+                when += weekly_review.RETRY_AFTER
+            self.assertFalse(weekly_review.due(when))
+            # The write error is said once, not on every try.
+            self.assertEqual(said.call_count, 1)
+            self.assertIn('could not save', said.call_args[0][0])
 
     def test_due_without_reviews_or_failures(self):
         self.assertTrue(weekly_review.due(SAT))
