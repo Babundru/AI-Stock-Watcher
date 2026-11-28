@@ -65,8 +65,9 @@ Sundays, New York time:
    `_check_watches` prices every
    open watch and skipped trade in one call, ratchets their stops and
    closes any whose stop, target or time exit fired - notifying for
-   watches only (see `strategy.py` and `portfolio_and_notifications.md`),
-   then calls `_release_memory()`
+   watches only (see `strategy.py` and `portfolio_and_notifications.md`).
+   Each watch's tighter-stop twin (`tight_stop.py`) reads the same bars
+   as it goes, at no extra request. Then calls `_release_memory()`
 6. `_release_memory()` (`gc.collect()` + glibc `malloc_trim(0)`), then
    logs `💾 Memory in use: N MB` (RSS from `/proc/self/statm`,
    silently skipped off Linux). **This line is the first thing to check if
@@ -122,6 +123,7 @@ main.py              StockAppBackend - the scan loop, orchestrates everything be
 │   └── paper_account.py     The ledger replayed as a $ account per risk level: sizing, cash, graphs
 ├── broker.py              The paper trades mirrored on an IBKR paper account, real fills vs simulated (data/broker_orders.json)
 ├── shadow_trades.py       Skipped trades: refused signals followed as if traded (data/shadow_trades.json)
+├── tight_stop.py          A tighter stop followed on the live positions, for comparison (data/tight_stop.json)
 ├── panel.py               Agent panel in shadow mode: five agents vote on each alert (data/panel_votes.json)
 ├── weekly_review.py       Weekly reviewer: proposed rule changes for approval (data/reviews/)
 ├── price_lookup.py        Batched yfinance quote lookup, shared by watch-checking + portfolio summary
@@ -162,8 +164,10 @@ tickers/sources/keywords/watches, single-process access).
 | `data/paper_trades.json` | `paper_trader.py` | No - personal, never trimmed |
 | `data/paper_marks.json` | `paper_trader.py` | No - open-position price snapshots, thinned with age |
 | `data/shadow_trades.json` | `shadow_trades.py` | No - runtime, newest 1000 closed |
+| `data/tight_stop.json` | `tight_stop.py` | No - runtime, one record per closed position, newest 500 |
 | `data/panel_votes.json` | `panel.py` | No - runtime, newest 1000 |
 | `data/reviews/*.md` | `weekly_review.py` | No - one a week |
+| `data/reviews/failures.json` | `weekly_review.py` | No - this weekend's failed tries, removed by the next review |
 | `data/processed_urls.json` | `main.py` directly | No - runtime cache |
 | `data/stats.json` | `main.py` directly | No - runtime counters |
 | `data/keywords.json` | `keyword_manager.py` | Yes - just tuning, no secrets |
