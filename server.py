@@ -491,12 +491,17 @@ def api_paper():
     market, and the totals. Shown in the Portfolio view alongside real
     holdings, but kept entirely separate from them - these are simulated
     positions the app opened from its own alerts, not stock anyone owns.
+
+    Two speeds, so the graph never waits on Yahoo: a plain request values
+    the open positions at the last watch check's marks (no price call), and
+    ?live=1 at live prices (_live_paper_prices, cached a minute). The page
+    asks for the first, draws it, then asks for the second.
     """
     if not backend.paper:
         return jsonify({"enabled": False})
     paper = backend.paper
-    tickers = paper.tickers_open()
-    prices = fetch_prices(tickers) if tickers else {}
+    live = request.args.get("live") == "1"
+    prices = _live_paper_prices(paper) if live else paper.marked_prices()
     # The accounts (one per risk level, paper_account.py) are replayed from
     # the ledger here, on request - nothing about them is kept in memory.
     data = paper.overview(prices)
@@ -508,7 +513,32 @@ def api_paper():
     tight = getattr(backend, 'tight_stops', None)
     data["tight_stop"] = tight.summary(
         exclude={t.get('watch_id') for t in paper.trades if t.get('excluded')}) if tight else None
+    data["live"] = live
     return jsonify(data)
+
+
+# Live prices for the open paper positions, kept a minute: the page asks for
+# them on every visit and refresh, and each fetch is a Yahoo download of
+# seconds - on a VM that is also running the scans.
+PAPER_PRICES_TTL = 60
+_paper_prices = {"at": 0.0, "tickers": (), "prices": {}}
+
+
+def _live_paper_prices(paper):
+    tickers = tuple(sorted(paper.tickers_open()))
+    if not tickers:
+        return {}
+    hit = _paper_prices
+    if hit["tickers"] == tickers and time.monotonic() - hit["at"] < PAPER_PRICES_TTL:
+        return dict(hit["prices"])
+    prices = fetch_prices(list(tickers))
+    # A ticker the download missed keeps its last mark rather than showing
+    # as unpriced.
+    for ticker, price in paper.marked_prices().items():
+        if not prices.get(ticker):
+            prices[ticker] = price
+    _paper_prices.update(at=time.monotonic(), tickers=tickers, prices=prices)
+    return dict(prices)
 
 
 @app.route("/api/benchmark")

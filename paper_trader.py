@@ -606,6 +606,23 @@ class PaperTrader:
         """Tickers with an open position, for a single batched price call."""
         return list({t['ticker'] for t in self.open_trades()})
 
+    def marked_prices(self):
+        """{ticker: price} for the open positions from the newest watch-check
+        marks - what the dashboard's first answer is valued at, with no price
+        call. At most a watch check old (WATCH_CHECK_INTERVAL); a ticker with
+        no mark yet (opened since the last check) is left out."""
+        want = {t['watch_id']: t['ticker'] for t in self.open_trades()}
+        tickers = set(want.values())
+        out = {}
+        for _, m in reversed(self.marks):
+            for wid, price in m.items():
+                ticker = want.get(wid)
+                if ticker and price and ticker not in out:
+                    out[ticker] = price
+            if len(out) == len(tickers):
+                break
+        return out
+
     def overview(self, prices=None):
         """Everything the Portfolio view needs in one object: the realised
         record, the open positions marked to market, and the two totals.
