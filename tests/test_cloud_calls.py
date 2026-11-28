@@ -23,6 +23,49 @@ import cloud_providers  # noqa: E402
 from llm_prompts import AnalysisUnavailable  # noqa: E402
 
 
+def fake_sdk(name, client_class):
+    """A stand-in for the openai / anthropic package - the provider's
+    exception classes and a client that records how it was built - so these
+    tests neither need the SDKs installed nor depend on their versions."""
+    class APIConnectionError(Exception):
+        pass
+
+    class APITimeoutError(APIConnectionError):
+        pass
+
+    class APIStatusError(Exception):
+        def __init__(self, message="", status_code=500):
+            super().__init__(message)
+            self.message, self.status_code = message, status_code
+
+    class RateLimitError(APIStatusError):
+        pass
+
+    class AuthenticationError(APIStatusError):
+        pass
+
+    class Client:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            self.max_retries = kwargs.get("max_retries", 2)
+
+    return types.SimpleNamespace(
+        __name__=name, APIConnectionError=APIConnectionError, APITimeoutError=APITimeoutError,
+        APIStatusError=APIStatusError, RateLimitError=RateLimitError,
+        AuthenticationError=AuthenticationError, **{client_class: Client})
+
+
+class FakeSdkMixin:
+    """Every test here runs against the stand-in SDKs."""
+
+    def setUp(self):
+        patcher = mock.patch.dict(sys.modules, {"openai": fake_sdk("openai", "OpenAI"),
+                                                "anthropic": fake_sdk("anthropic", "Anthropic")})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        super().setUp()
+
+
 class FakeClock:
     def __init__(self):
         self.now = 1000.0
@@ -41,20 +84,23 @@ def reply(text):
         message=types.SimpleNamespace(content=text), finish_reason="stop")])
 
 
-class NoSdkRetriesTest(unittest.TestCase):
+class NoSdkRetriesTest(FakeSdkMixin, unittest.TestCase):
 
     def test_openai_client(self):
         p = cloud_providers.OpenAIProvider(api_key="k", model="m")
-        self.assertEqual(p._client.max_retries, 0)
+        self.assertEqual(p._client.kwargs["max_retries"], 0)
+        self.assertEqual(p._client.kwargs["timeout"], cloud_providers.REQUEST_TIMEOUT)
 
     def test_anthropic_client(self):
         p = cloud_providers.AnthropicProvider(api_key="k", model="m")
-        self.assertEqual(p._client.max_retries, 0)
+        self.assertEqual(p._client.kwargs["max_retries"], 0)
+        self.assertEqual(p._client.kwargs["timeout"], cloud_providers.REQUEST_TIMEOUT)
 
 
-class ArticleDeadlineTest(unittest.TestCase):
+class ArticleDeadlineTest(FakeSdkMixin, unittest.TestCase):
 
     def setUp(self):
+        super().setUp()
         self.clock = FakeClock()
         patcher = mock.patch.object(cloud_providers.time, "monotonic", self.clock)
         patcher.start()
@@ -128,7 +174,7 @@ class ArticleDeadlineTest(unittest.TestCase):
         self.assertIsNone(cloud_providers.time_left())
 
 
-class CallGateTest(unittest.TestCase):
+class CallGateTest(FakeSdkMixin, unittest.TestCase):
 
     def test_a_wait_is_bounded(self):
         gate = cloud_providers._CallGate()
@@ -181,9 +227,10 @@ class CallGateTest(unittest.TestCase):
         cloud_providers._CALL_LOCK.release()
 
 
-class ErrorsReachStdoutTest(unittest.TestCase):
+class ErrorsReachStdoutTest(FakeSdkMixin, unittest.TestCase):
 
     def setUp(self):
+        super().setUp()
         cloud_providers._printed.clear()
         self.addCleanup(cloud_providers._printed.clear)
 
