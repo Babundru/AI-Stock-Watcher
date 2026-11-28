@@ -222,8 +222,26 @@ def _failure_path():
     return os.path.join(REVIEW_DIR, FAILURE_FILE)
 
 
+# The failures as last recorded, kept in memory too: due() still sees them
+# when FAILURE_FILE can't be written (disk full, read-only), so the retries
+# stay spaced out instead of one per scan all weekend. _write_error_said
+# makes that write error reach stdout once, not on every failed try.
+_memory = None
+_write_error_said = False
+
+
 def _failures():
-    """{'week', 'count', 'last'} of this run of failed tries, or None."""
+    """{'week', 'count', 'last'} of this run of failed tries, or None: the
+    file's, or the one kept in memory when that is newer (the file could
+    not be written)."""
+    state = _read_file()
+    if (_memory and _memory['path'] == _failure_path()
+            and (state is None or _memory['last'] > state['last'])):
+        return dict(_memory)
+    return state
+
+
+def _read_file():
     try:
         with open(_failure_path(), encoding="utf-8") as f:
             state = json.load(f)
@@ -239,19 +257,27 @@ def _failures():
 def record_failure(now=None):
     """Count a failed review in this weekend's tries. Returns how many tries
     this weekend has used now."""
+    global _memory, _write_error_said
     now = now or datetime.datetime.now(datetime.timezone.utc)
     state = _failures()
     count = state['count'] + 1 if state and state.get('week') == _week(now) else 1
+    _memory = {'week': _week(now), 'count': count, 'last': now, 'path': _failure_path()}
     try:
         os.makedirs(REVIEW_DIR, exist_ok=True)
         with open(_failure_path(), "w", encoding="utf-8") as f:
             json.dump({'week': _week(now), 'count': count, 'last': now.isoformat()}, f)
-    except OSError:
-        pass
+        _write_error_said = False
+    except OSError as e:
+        if not _write_error_said:
+            _write_error_said = True
+            print(f"Weekly review: could not save its failed tries ({e}); "
+                  f"counting them in memory until a restart", flush=True)
     return count
 
 
 def clear_failures():
+    global _memory
+    _memory = None
     try:
         os.remove(_failure_path())
     except OSError:

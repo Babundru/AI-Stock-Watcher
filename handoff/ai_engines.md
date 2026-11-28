@@ -174,7 +174,11 @@ could cost 4 models x 2 attempts x 3 SDK tries x 120s. Now
   a failure notifies too (issue #9: the Nov 21 review was missing with
   nothing in journald). After a failure it waits `RETRY_AFTER` (3 h) and
   tries `MAX_ATTEMPTS` (4) times a weekend at most, counted in
-  `data/reviews/failures.json` so a restart doesn't reset them.
+  `data/reviews/failures.json` so a restart doesn't reset them. The weekend
+  is the New York one (as `main.is_weekend()` sees it), so Sunday evening
+  New York time - already Monday in UTC - still counts against the same
+  weekend. If that file can't be written, the count is kept in memory
+  (until a restart) and the write error is printed once.
 
 ## Engine 1: Local (`analyzer.py` + `ollama_manager.py`)
 
