@@ -21,8 +21,9 @@ marker), green/red only for up/down. Mobile-first and responsive:
   its footer), the top bar shows the page title, and the Alerts view goes
   two-column with the rules/Watching cards in a sticky right column.
 
-Five sections: **Alerts** (default - scan counters + activity line, an
-"Alert rules" card with the sensitivity segmented control and stop-loss
+Five sections: **Alerts** (default - scan counters + activity line, the
+paper account graphs (`#pp-accounts`, filled by `loadPaper`, refreshed
+every 5 min while this view is on screen), an "Alert rules" card with the sensitivity segmented control and stop-loss
 cap, folded on phones, the Watching list, then the alert feed),
 **Portfolio** (segmented *My holdings* / *Paper trading*), **Logs**,
 **Sources** (segmented *News sources* / *Keywords*; Keywords is its own
@@ -80,9 +81,15 @@ stored one, `clear_api_key: true` removes the key.
   live value/profit in the hero card), `GET /api/portfolio/history` (heavier -
   drives the canvas chart, see `portfolio_and_notifications.md` for why
   it's split from `summary`).
-- Paper trading (`loadPaper`, on-demand): `GET /api/paper`, which also
+- Paper trading (`loadPaper`, on-demand) asks twice and draws each answer
+  (`renderPaper`): `GET /api/paper` values open positions at the last
+  watch check's marks (`PaperTrader.marked_prices`, no price call, so the
+  graph is up at once), then `GET /api/paper?live=1` at live prices
+  (`server.py: _live_paper_prices`, a Yahoo download cached 60s). An
+  answer from an older load is dropped. `/api/paper` also
   carries `skipped` - the `shadow_trades.py` overview, rendered by
-  `renderSkipped` as a per-rule "Skipped trades" card under Closed trades,
+  `renderSkipped` as a per-rule "Skipped trades" card under Closed trades
+(a `<details class="fold">` card, folded by default, count in its title),
   and `tight_stop` - `TightStopBook.summary()`, rendered by
   `renderTightStop` as a "Tighter stop" card (live vs the tighter-stop
   twin on the same positions) below it, hidden until one has closed.
@@ -119,7 +126,8 @@ shaded green/red depending on whether the latest value is above or below
 cost basis. Redrawn from scratch on every `loadPortfolioHistory()` call;
 not incremental, fine at this data volume (one point per day since the
 earliest buy date). Both canvases are also redrawn on window resize and
-when the Paper trading pane is unhidden (`redrawCharts`), because a canvas
+when the view holding them is shown (`redrawCharts`; the paper graphs
+are on the Alerts view), because a canvas
 drawn while hidden has zero width.
 
 ### Auth

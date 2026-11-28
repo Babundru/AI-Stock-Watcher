@@ -182,6 +182,14 @@ class LedgerTest(unittest.TestCase):
         self.paper.save_marks()
         self.assertEqual(len(self.paper._load_marks()), len(self.paper.marks))
 
+    def test_marked_prices_are_the_newest_mark_per_open_ticker(self):
+        self.paper.trades = [trade("a", 0, ticker="A"), trade("b", 0, ticker="B"),
+                             trade("c", 0, ticker="C"), trade("d", 0, 1, 0.01, ticker="D")]
+        self.paper._by_id = {t['watch_id']: t for t in self.paper.trades}
+        self.paper.marks = [(1.0, {"a": 10.0, "b": 20.0, "d": 40.0}), (2.0, {"a": 11.0})]
+        # A from the newest mark, B from the older one, C never marked, D closed.
+        self.assertEqual(self.paper.marked_prices(), {"A": 11.0, "B": 20.0})
+
     def test_marks_skip_closed_and_unknown_positions(self):
         self.paper.trades = [trade("a", 0, 1, 0.01)]
         self.paper._by_id = {"a": self.paper.trades[0]}
