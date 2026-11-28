@@ -146,7 +146,14 @@ could cost 4 models x 2 attempts x 3 SDK tries x 120s. Now
 (`cloud_providers.py`, `cloud_analyzer.py`):
 
 - `max_retries=0` (`MAX_RETRIES`) on the openai/anthropic clients; the
-  fallback list and `MODEL_ATTEMPTS` are the retry.
+  fallback list and `MODEL_ATTEMPTS` are the retry. The panel and the
+  weekly review go through `cloud_providers.complete_retrying()`: one more
+  call to the same model (`SAME_MODEL_RETRIES`, after `RETRY_PAUSE` 2s),
+  only after a transient failure (timeout, connection, rate limit, 408/409/
+  429/5xx - not a bad key or other 4xx), and only while the thread's budget
+  leaves room for it. The panel's budget is `PANEL_DEADLINE` (240s per
+  alert); the weekly review now runs within `weekly_review.REVIEW_DEADLINE`
+  (600s) as background work too, giving way to the scan loop.
 - `ARTICLE_DEADLINE` (300s): every call for one article - attempts,
   fallbacks and waits for the call slot - fits in it; after that the
   article fails like any other (retried at a later pass). Each request's
@@ -174,7 +181,11 @@ could cost 4 models x 2 attempts x 3 SDK tries x 120s. Now
   a failure notifies too (issue #9: the Nov 21 review was missing with
   nothing in journald). After a failure it waits `RETRY_AFTER` (3 h) and
   tries `MAX_ATTEMPTS` (4) times a weekend at most, counted in
-  `data/reviews/failures.json` so a restart doesn't reset them.
+  `data/reviews/failures.json` so a restart doesn't reset them. The weekend
+  is the New York one (as `main.is_weekend()` sees it), so Sunday evening
+  New York time - already Monday in UTC - still counts against the same
+  weekend. If that file can't be written, the count is kept in memory
+  (until a restart) and the write error is printed once.
 
 ## Engine 1: Local (`analyzer.py` + `ollama_manager.py`)
 

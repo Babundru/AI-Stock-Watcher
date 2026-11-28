@@ -60,7 +60,9 @@ HISTORY_EXAMPLES = 8
 # Article text each agent reads.
 TEXT_CHARS = 3000
 # Models an agent tries before giving up on its vote, so an outage costs a
-# few calls, not the whole list once per agent.
+# few calls, not the whole list once per agent. Each gets one more call
+# after a transient failure (cloud_providers.SAME_MODEL_RETRIES), all
+# within PANEL_DEADLINE.
 MODELS_PER_AGENT = 2
 
 _VOTE_FORMAT = """Respond with JSON only:
@@ -241,7 +243,10 @@ class Panel:
             if left is not None and left < cloud_providers.MIN_CALL_SECONDS:
                 break
             model, provider = self.providers[(agent_index + k) % n]
-            data = parse_json_response(provider.complete(prompt, system=JSON_ONLY_SYSTEM_PROMPT))
+            # A transient failure gets one more try of the same model, within
+            # PANEL_DEADLINE (cloud_providers.complete_retrying).
+            data = parse_json_response(cloud_providers.complete_retrying(
+                provider, prompt, system=JSON_ONLY_SYSTEM_PROMPT, log=self.log))
             if data:
                 return model, data
         return None, None

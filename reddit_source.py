@@ -74,6 +74,9 @@ MAX_SEEN = 3000
 # line per failed listing was ~600 journal lines a day.
 DEAD_AFTER_FAILURES = 30
 DEAD_LISTING_INTERVAL = 60 * 60
+# Failure counts read back from the state file at most - a cap for a file
+# edited by hand; the live ones are pruned to the configured subreddits.
+MAX_TRACKED_SUBS = 200
 
 # Fits the prompt's 5000-character article budget with room to spare.
 CONTENT_LIMIT = 4500
@@ -310,8 +313,10 @@ class RedditPoller:
         # Where "dead" and "back" go - the journal and the dashboard's log.
         self._warn = warn or log
         self._dead_after = max(1, int(dead_after))
-        # Subreddit (lower case) -> listing failures in a row. In memory
-        # only; bounded by the number of Reddit sources.
+        # Subreddit (lower case) -> listing failures in a row. Saved with
+        # next_listing, so a restart doesn't report a dead subreddit's first
+        # failure (and, later, its death) all over again; bounded by the
+        # number of Reddit sources (and MAX_TRACKED_SUBS when loaded).
         self._listing_failures = {}
         # poll() runs on the scan thread; pending_counts() on the dashboard's.
         self._lock = threading.Lock()
@@ -357,9 +362,18 @@ class RedditPoller:
                 self.next_listing[key] = float(value)
             except (TypeError, ValueError):
                 pass
+        failures = data.get("listing_failures")
+        self._listing_failures = {}
+        for key, value in (failures.items() if isinstance(failures, dict) else ()):
+            if (isinstance(key, str) and isinstance(value, int) and value > 0
+                    and len(self._listing_failures) < MAX_TRACKED_SUBS):
+                self._listing_failures[key] = value
 
     def _save(self):
-        data = {"seen": self.seen, "pending": self.pending, "next_listing": self.next_listing}
+        # Written after each request anyway (poll()); the failure counts
+        # ride along, no write of their own.
+        data = {"seen": self.seen, "pending": self.pending, "next_listing": self.next_listing,
+                "listing_failures": self._listing_failures}
         tmp = self.state_file + ".tmp"
         try:
             os.makedirs(os.path.dirname(self.state_file) or ".", exist_ok=True)

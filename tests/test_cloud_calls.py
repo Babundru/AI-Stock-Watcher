@@ -267,5 +267,111 @@ class ErrorsReachStdoutTest(FakeSdkMixin, unittest.TestCase):
         self.assertEqual(out.getvalue().count("boom"), 2)
 
 
+class SameModelRetryTest(FakeSdkMixin, unittest.TestCase):
+    """The panel and the weekly review try a model once more after a
+    transient failure - but never past their deadline (#6)."""
+
+    def setUp(self):
+        super().setUp()
+        self.clock = FakeClock()
+        for patcher in (mock.patch.object(cloud_providers.time, "monotonic", self.clock),
+                        mock.patch.object(cloud_providers.time, "sleep"),
+                        redirect_stdout(io.StringIO())):
+            patcher.__enter__()
+            self.addCleanup(patcher.__exit__, None, None, None)
+        cloud_providers._printed.clear()
+        self.addCleanup(cloud_providers._printed.clear)
+
+    def provider(self, *outcomes, model="m1", seconds=1):
+        """An OpenAIProvider whose requests raise or answer in turn, each
+        taking `seconds`."""
+        sdk = sys.modules["openai"]
+        queue = list(outcomes)
+        calls = []
+
+        def create(**kwargs):
+            calls.append(kwargs["timeout"])
+            self.clock.now += seconds
+            outcome = queue.pop(0) if queue else "timeout"
+            if outcome == "timeout":
+                raise sdk.APITimeoutError("timed out")
+            if outcome == "auth":
+                raise sdk.AuthenticationError("bad key", status_code=401)
+            if outcome == "400":
+                raise sdk.APIStatusError("bad request", status_code=400)
+            if outcome == "503":
+                raise sdk.APIStatusError("unavailable", status_code=503)
+            return reply(outcome)
+
+        p = cloud_providers.OpenAIProvider(api_key="k", model=model, log_callback=lambda m: None)
+        p._client = fake_openai_client(create)
+        return p, calls
+
+    def test_a_transient_failure_is_retried_once(self):
+        for first in ("timeout", "503"):
+            with self.subTest(first=first):
+                p, calls = self.provider(first, "hi")
+                self.assertEqual(cloud_providers.complete_retrying(p, "q"), "hi")
+                self.assertEqual(len(calls), 2)
+        p, calls = self.provider("timeout", "timeout", "hi")
+        self.assertIsNone(cloud_providers.complete_retrying(p, "q"))
+        self.assertEqual(len(calls), 2)
+
+    def test_a_refusal_is_not_retried(self):
+        for first in ("auth", "400"):
+            with self.subTest(first=first):
+                p, calls = self.provider(first, "hi")
+                self.assertIsNone(cloud_providers.complete_retrying(p, "q"))
+                self.assertEqual(len(calls), 1)
+
+    def test_no_retry_past_the_budget(self):
+        p, calls = self.provider("timeout", "hi", seconds=cloud_providers.REQUEST_TIMEOUT)
+        with cloud_providers.budget(cloud_providers.REQUEST_TIMEOUT + 5):
+            self.assertIsNone(cloud_providers.complete_retrying(p, "q"))
+        self.assertEqual(len(calls), 1)
+
+    def test_the_panel_retries_within_its_deadline(self):
+        import panel
+        ok, ok_calls = self.provider("timeout", '{"vote": "TRADE", "conviction": 7, "reason": "r"}')
+        p = panel.Panel([("m1", ok)], log=lambda m: None)
+        with cloud_providers.budget(panel.PANEL_DEADLINE, background=True):
+            model, data = p._ask(0, "q")
+        self.assertEqual((model, data["vote"]), ("m1", "TRADE"))
+        self.assertEqual(len(ok_calls), 2)
+        # A hung provider: each call takes the whole request timeout, and the
+        # panel's deadline still holds - two calls of 120s in 240s, not
+        # MODELS_PER_AGENT x 2 of them.
+        hung = [self.provider(model=f"h{i}", seconds=cloud_providers.REQUEST_TIMEOUT)
+                for i in range(2)]
+        p = panel.Panel([(f"h{i}", prov) for i, (prov, _) in enumerate(hung)], log=lambda m: None)
+        with cloud_providers.budget(panel.PANEL_DEADLINE, background=True):
+            self.assertEqual(p._ask(0, "q"), (None, None))
+        self.assertEqual(sum(len(calls) for _, calls in hung), 2)
+
+    def test_the_weekly_review_retries_within_its_deadline(self):
+        import tempfile
+        import weekly_review
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        backgrounds = []
+        p, calls = self.provider("timeout", "## Review")
+        real_complete = p.complete
+
+        def complete(prompt, system=None):
+            backgrounds.append((cloud_providers._is_background(), cloud_providers.time_left()))
+            return real_complete(prompt, system=system)
+
+        p.complete = complete
+        with mock.patch.object(weekly_review, "REVIEW_DIR", tmp.name), \
+                mock.patch.object(weekly_review, "build_prompt", return_value="q"):
+            path = weekly_review.write_review([("m1", p)], None, None, {}, log=lambda m: None)
+        self.assertTrue(path)
+        self.assertEqual(len(calls), 2)
+        # Background work, within REVIEW_DEADLINE.
+        self.assertTrue(all(bg for bg, _ in backgrounds))
+        self.assertEqual(backgrounds[0][1], weekly_review.REVIEW_DEADLINE)
+        self.assertIsNone(cloud_providers.time_left())
+
+
 if __name__ == "__main__":
     unittest.main()

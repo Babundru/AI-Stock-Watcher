@@ -27,6 +27,10 @@ REVIEW_EVERY = datetime.timedelta(days=7)
 RETRY_AFTER = datetime.timedelta(hours=3)
 MAX_ATTEMPTS = 4
 FAILURE_FILE = "failures.json"
+# Seconds one review may spend on the models in total (every model, its
+# retry, and the waits for the shared call slot), so a hung provider can't
+# keep the panel's worker - and the call slot - busy for long.
+REVIEW_DEADLINE = 600
 
 # The settings a review may propose changing, shown to it with their values.
 TUNABLE = ("MIN_IMPACT", "MIN_CONFIDENCE", "ALLOW_SHORTS", "SHORT_MIN_IMPACT",
@@ -206,9 +210,15 @@ def last_review_at():
 
 
 def _week(now):
-    """The ISO week `now` falls in, as "2026-W47": a weekend's Saturday and
-    Sunday share one, so it counts that weekend's failed tries."""
-    year, week, _ = now.isocalendar()
+    """The ISO week `now` falls in, in New York time, as "2026-W47": a
+    weekend's Saturday and Sunday share one, so it counts that weekend's
+    failed tries. New York, because main.is_weekend() judges the weekend
+    there: Sunday 19:00-24:00 New York time is already Monday (the next ISO
+    week) in UTC, which would reset the count late every Sunday."""
+    import strategy
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=datetime.timezone.utc)
+    year, week, _ = now.astimezone(strategy.ET).isocalendar()
     return f"{year}-W{week:02d}"
 
 
@@ -216,8 +226,26 @@ def _failure_path():
     return os.path.join(REVIEW_DIR, FAILURE_FILE)
 
 
+# The failures as last recorded, kept in memory too: due() still sees them
+# when FAILURE_FILE can't be written (disk full, read-only), so the retries
+# stay spaced out instead of one per scan all weekend. _write_error_said
+# makes that write error reach stdout once, not on every failed try.
+_memory = None
+_write_error_said = False
+
+
 def _failures():
-    """{'week', 'count', 'last'} of this run of failed tries, or None."""
+    """{'week', 'count', 'last'} of this run of failed tries, or None: the
+    file's, or the one kept in memory when that is newer (the file could
+    not be written)."""
+    state = _read_file()
+    if (_memory and _memory['path'] == _failure_path()
+            and (state is None or _memory['last'] > state['last'])):
+        return dict(_memory)
+    return state
+
+
+def _read_file():
     try:
         with open(_failure_path(), encoding="utf-8") as f:
             state = json.load(f)
@@ -233,19 +261,27 @@ def _failures():
 def record_failure(now=None):
     """Count a failed review in this weekend's tries. Returns how many tries
     this weekend has used now."""
+    global _memory, _write_error_said
     now = now or datetime.datetime.now(datetime.timezone.utc)
     state = _failures()
     count = state['count'] + 1 if state and state.get('week') == _week(now) else 1
+    _memory = {'week': _week(now), 'count': count, 'last': now, 'path': _failure_path()}
     try:
         os.makedirs(REVIEW_DIR, exist_ok=True)
         with open(_failure_path(), "w", encoding="utf-8") as f:
             json.dump({'week': _week(now), 'count': count, 'last': now.isoformat()}, f)
-    except OSError:
-        pass
+        _write_error_said = False
+    except OSError as e:
+        if not _write_error_said:
+            _write_error_said = True
+            print(f"Weekly review: could not save its failed tries ({e}); "
+                  f"counting them in memory until a restart", flush=True)
     return count
 
 
 def clear_failures():
+    global _memory
+    _memory = None
     try:
         os.remove(_failure_path())
     except OSError:
@@ -276,10 +312,25 @@ def due(now=None):
 
 def write_review(providers, paper, shadows, panel_scores, log=print):
     """Ask the models (in priority order) for a review and save it. Returns
-    the file's path, or None if no model answered."""
+    the file's path, or None if no model answered.
+
+    Each model gets one more call after a transient failure
+    (cloud_providers.complete_retrying). All of it within REVIEW_DEADLINE,
+    as background work that gives way to the scan loop's calls - the
+    review shares the call slot and the panel's worker thread."""
+    import cloud_providers
     prompt = build_prompt(paper, shadows, panel_scores)
+    with cloud_providers.budget(REVIEW_DEADLINE, background=True):
+        return _ask_for_review(providers, prompt, log)
+
+
+def _ask_for_review(providers, prompt, log):
+    import cloud_providers
     for model, provider in providers:
-        text = provider.complete(prompt)
+        left = cloud_providers.time_left()
+        if left is not None and left < cloud_providers.MIN_CALL_SECONDS:
+            break
+        text = cloud_providers.complete_retrying(provider, prompt, log=log)
         if text and text.strip():
             os.makedirs(REVIEW_DIR, exist_ok=True)
             path = os.path.join(REVIEW_DIR, f"review-{now_local():%Y-%m-%d}.md")
