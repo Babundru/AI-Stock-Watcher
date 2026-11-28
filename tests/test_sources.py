@@ -125,6 +125,11 @@ class DeadFeedTest(unittest.TestCase):
         urls = [u for u, _ in NewsCollector.US_RSS_FEEDS + NewsCollector.EU_RSS_FEEDS]
         self.assertFalse(any('rssindex' in u or 'investing.com' in u for u in urls))
 
+    def test_no_euronews_feed(self):
+        # 406 on every scan from the VM since Nov 2026 (issue #8).
+        urls = [u for u, _ in NewsCollector.US_RSS_FEEDS + NewsCollector.EU_RSS_FEEDS]
+        self.assertFalse(any('euronews.com' in u for u in urls))
+
 
 class WireNoiseTest(unittest.TestCase):
 

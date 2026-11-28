@@ -10,6 +10,7 @@ import os
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from xml.sax.saxutils import escape
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -315,12 +316,90 @@ class PollerTests(SettingsMixin, unittest.TestCase):
         poller.poll([])
         self.assertEqual(poller.pending, [])
 
+    def test_refused_subreddit_is_reported_once_then_muted(self):
+        # Since 2026-11-17 every subreddit 404s from the VM (issue #7).
+        logs, warnings = [], []
+        self.clock = FakeClock()
+        self.fetch = FakeFetch()
+        poller = rs.RedditPoller(state_file=os.path.join(self.tmp.name, "s.json"), fetch=self.fetch,
+                                 clock=self.clock, log=logs.append, warn=warnings.append, dead_after=5)
+        for _ in range(20):
+            poller.poll(self.SOURCES)
+            self.clock.advance(11 * 60)
+        self.assertEqual(len(logs), 1, logs)
+        self.assertIn("404", logs[0])
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn("r/stocks", warnings[0])
+        self.assertEqual(poller.dead_subreddits(), ["stocks"])
+        # Dead: polled hourly, not every REDDIT_POLL_MINUTES.
+        self.assertLess(len(self.fetch.calls), 12)
+        # Answering again is reported, and the count starts over.
+        self.fetch.on("/r/stocks/new/", body=feed(post_entry("abc", "Acme news")))
+        self.clock.advance(rs.DEAD_LISTING_INTERVAL)
+        poller.poll(self.SOURCES)
+        self.assertEqual(len(warnings), 2)
+        self.assertIn("again", warnings[1])
+        self.assertEqual(poller.dead_subreddits(), [])
+
+    def test_request_errors_count_too(self):
+        logs = []
+        self.clock = FakeClock()
+
+        def broken(url):
+            raise rs.requests.ConnectionError("refused")
+
+        poller = rs.RedditPoller(state_file=os.path.join(self.tmp.name, "s.json"), fetch=broken,
+                                 clock=self.clock, log=logs.append, dead_after=3)
+        for _ in range(5):
+            poller.poll(self.SOURCES)
+            self.clock.advance(11 * 60)
+        self.assertEqual(len(logs), 2, logs)
+        self.assertIn("ConnectionError", logs[0])
+        self.assertEqual(poller.dead_subreddits(), ["stocks"])
+
     def test_listings_use_at_most_half_the_budget(self):
         subs = [f"sub{i}" for i in range(20)]
         self.assertEqual(rs.RedditPoller._listing_interval(len(subs)), 40 * 60)
 
 
 # --- wiring into the rest of the app -----------------------------------------
+
+class EnabledSwitchTests(SettingsMixin, unittest.TestCase):
+    """REDDIT_ENABLED: off by default since Reddit refuses the VM (#7)."""
+
+    def setUp(self):
+        super().setUp()
+        self._enabled = config.REDDIT_ENABLED
+        self.addCleanup(setattr, config, "REDDIT_ENABLED", self._enabled)
+        from news_collector import NewsCollector
+        mgr = SourceManager(os.path.join(self.tmp.name, "sources.json"))
+        # The shipped default sources would be fetched for real; Reddit only.
+        for source in mgr.get_sources():
+            mgr.remove_source(source["id"])
+        mgr.add_source("", "r/stocks")
+        self.collector = NewsCollector(source_mgr=mgr)
+        self.polled = []
+        self.collector.reddit.poll = lambda sources, is_seen=None: self.polled.append(sources) or []
+
+    def test_off_by_default(self):
+        self.assertFalse(config._DEFAULTS["REDDIT_ENABLED"])
+
+    def test_off_polls_nothing_and_says_so_once(self):
+        config.REDDIT_ENABLED = False
+        with unittest.mock.patch("builtins.print") as printed:
+            for _ in range(3):
+                self.assertEqual(self.collector.fetch_reddit_posts(), [])
+                self.assertEqual(self.collector.fetch_from_custom_sources(), [])
+        self.assertEqual(self.polled, [])
+        self.assertEqual(printed.call_count, 1)
+        self.assertIn("REDDIT_ENABLED", printed.call_args.args[0])
+
+    def test_on_polls_the_sources_kept_in_the_list(self):
+        config.REDDIT_ENABLED = True
+        self.collector.fetch_reddit_posts()
+        self.assertEqual(len(self.polled), 1)
+        self.assertEqual(rs.parse_subreddit(self.polled[0][0]["url"]), "stocks")
+
 
 class SourceManagerTests(unittest.TestCase):
     def setUp(self):

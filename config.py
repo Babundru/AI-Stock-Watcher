@@ -496,6 +496,14 @@ NOTIFY_SHORTS = True
 SHORT_MIN_IMPACT = "CRITICAL"
 
 # --- REDDIT SOURCES ---
+# Whether subreddits added as custom sources are polled at all. Off by
+# default since 2026-11-17, when Reddit started answering every subreddit
+# feed with 404 from the VM's address (issue #7) - there is no OAuth app to
+# fall back on. The sources stay in the list; turning this on (dashboard
+# Settings, or "REDDIT_ENABLED": true in data/settings.json) polls them again
+# on the next scan, and a subreddit that keeps failing is reported once and
+# then muted.
+REDDIT_ENABLED = False
 # Subreddits added as custom sources are read through Reddit's public feeds,
 # which allow only about one request a minute (see reddit_source.py). A post
 # waits REDDIT_COMMENT_DELAY_MIN minutes for comments to arrive and is then
@@ -704,6 +712,7 @@ USER_SETTINGS = {
     "ALLOW_SHORTS": _BOOL,
     "NOTIFY_SHORTS": _BOOL,
     "SHORT_MIN_IMPACT": _SHORT_IMPACT,
+    "REDDIT_ENABLED": _BOOL,
     "REDDIT_COMMENTS_PER_POST": _INT,
     "REDDIT_COMMENT_DELAY_MIN": _INT,
     "REDDIT_CAN_TRADE": _BOOL,
