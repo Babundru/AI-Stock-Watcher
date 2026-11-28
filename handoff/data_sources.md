@@ -26,11 +26,24 @@ come from" are the two halves of the same discovery pipeline).
      (vote results, bylaws, exhibit-only) are dropped by item number before
      any download; the model reads the filing's EX-99 press release.
    - `EU_RSS_FEEDS` (`SCAN_EUROPE`) - FT, Yahoo Finance UK (`rss/topstories`),
-     City AM, Euronews. No free LSE RNS feed exists any more.
+     City AM. No free LSE RNS feed exists any more; Euronews
+     Business (406 to the VM on every scan) was dropped in Nov 2026.
 
-   A feed that returns no entries for `FEED_DEAD_AFTER_SCANS` (30) scans in
-   a row is reported once - journal and dashboard log - and its per-scan
-   error lines are muted until it answers again (`_note_feed`).
+   Each feed is downloaded with the browser headers and, if that gets an
+   HTTP error or a page that isn't a feed, once more with feedparser's own
+   User-Agent and none of the browser headers (`_load_feed`,
+   `PLAIN_FEED_HEADERS`) - both through `_get`, so both have the 15s
+   timeout and the `MAX_DOWNLOAD_BYTES` cap; feedparser is only ever handed
+   bytes, never a URL to fetch itself. Whichever request worked is tried
+   first next scan. A server that sends no Content-Type (Business Wire, at
+   times) has feed-looking bytes parsed as XML.
+
+   A feed's failure is printed once, on the first scan of a run of
+   failures, not every scan. A feed that returns no entries - an HTTP error
+   neither request fixes, a page that isn't a feed, an empty feed - for
+   `FEED_DEAD_AFTER_SCANS` (30) scans in a row is reported once - journal
+   and dashboard log - and from then on gets one request a scan, silently,
+   until it answers again (`_note_feed`), which is reported too.
 2. **Custom sources** (`fetch_from_custom_sources`): whatever the user
    added via the dashboard/GUI, stored in `data/news_sources.json`
    (`source_manager.py`). Fetched concurrently, one thread per source.
@@ -83,6 +96,20 @@ A source is auto-classified by URL shape when added
   `REDDIT_CAN_TRADE` is on. Throughput is roughly 40-50 analysed posts an
   hour in total, whatever the number of subreddits.
 
+  **Off by default since Nov 2026** (`REDDIT_ENABLED = False`): from
+  2026-11-17 Reddit has answered every subreddit feed with 404 from the
+  VM's address - r/wallstreetbets and other real subreddits alike - and
+  there is no approved OAuth app to fall back on (issue #7). The Reddit
+  sources stay in `data/news_sources.json`; while the switch is off they are
+  not polled, and the journal says so once. To re-enable: the "Poll Reddit
+  sources" toggle in the dashboard's Settings (or `"REDDIT_ENABLED": true`
+  in `data/settings.json`); it applies from the next scan. When on, a
+  subreddit whose listing keeps failing (any status but 200/429, or a
+  request error) is logged on its first failure only, reported once - journal
+  and dashboard log - after `FEED_DEAD_AFTER_SCANS` failures in a row, then
+  polled hourly and silently until it answers, which is reported too
+  (`RedditPoller._listing_failed`).
+
 ## Source trust: reporting or opinion (`source_manager.py`)
 
 Every custom source has `trust`, `reporting` or `opinion`
@@ -107,6 +134,16 @@ opinion - so it's set per source: the chip on each dashboard source row
   automated clients, not an app bug. Its feed has no summaries either, so
   such a story reaches the model as its headline alone (see
   `ai_engines.md`) - it used to be dropped unread.
+- A site that answers an article page with 401/403 (FT 403s and
+  MarketWatch 401s the VM) is left alone for `BLOCKED_HOST_SECONDS` (6h)
+  and named once in the journal, not once per story (`_block_host`). After
+  the pause one page is tried again; a refusal then extends the pause
+  silently, a success clears it. Those stories are still analysed, on the
+  feed's headline and summary (both the FT and MarketWatch feeds carry a
+  summary, so they are not headline-only): they are real reporting on
+  named companies, the model call is what they cost already, and the prompt
+  already tells the model to lower its confidence when the detail is
+  missing. Only the doomed page fetch and its error line are gone.
 - A page that redirects to a cookie-consent host (`consent.` / `guce.`,
   e.g. Yahoo from EU addresses) counts as not scraped (`ConsentWall`): its
   text is the same cookie notice for every article, and fed to the model

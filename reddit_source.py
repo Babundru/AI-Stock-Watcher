@@ -66,6 +66,15 @@ MAX_PENDING = 60
 # Post ids remembered as already seen.
 MAX_SEEN = 3000
 
+# A subreddit whose listing has failed this many times in a row (anything but
+# a 200 or a 429) is reported once as dead, and is then quiet - and polled
+# only every DEAD_LISTING_INTERVAL - until it answers again. The same rule as
+# news_collector.FEED_DEAD_AFTER_SCANS, which NewsCollector passes in. Since
+# 2026-11-17 Reddit has answered every subreddit with 404 from the VM, and a
+# line per failed listing was ~600 journal lines a day.
+DEAD_AFTER_FAILURES = 30
+DEAD_LISTING_INTERVAL = 60 * 60
+
 # Fits the prompt's 5000-character article budget with room to spare.
 CONTENT_LIMIT = 4500
 POST_BODY_LIMIT = 2500
@@ -293,11 +302,17 @@ class RedditPoller:
     source. The scan loop calls poll() once per cycle."""
 
     def __init__(self, state_file="data/reddit_state.json", fetch=None,
-                 clock=time.time, log=print):
+                 clock=time.time, log=print, warn=None, dead_after=DEAD_AFTER_FAILURES):
         self.state_file = state_file
         self._fetch = fetch or self._http_get
         self._clock = clock
         self._log = log
+        # Where "dead" and "back" go - the journal and the dashboard's log.
+        self._warn = warn or log
+        self._dead_after = max(1, int(dead_after))
+        # Subreddit (lower case) -> listing failures in a row. In memory
+        # only; bounded by the number of Reddit sources.
+        self._listing_failures = {}
         # poll() runs on the scan thread; pending_counts() on the dashboard's.
         self._lock = threading.Lock()
         self._session = None
@@ -405,8 +420,7 @@ class RedditPoller:
         try:
             status, body, headers = self._fetch(url)
         except requests.RequestException as e:
-            status, body, headers = None, b"", {}
-            self._log(f"Reddit: request failed ({type(e).__name__}): {url[:90]}")
+            status, body, headers = type(e).__name__, b"", {}
 
         with self._lock:
             now = self._clock()
@@ -437,6 +451,8 @@ class RedditPoller:
         self.pending = keep
         for key in [k for k in self.next_listing if k not in subs]:
             del self.next_listing[key]
+        for key in [k for k in self._listing_failures if k not in subs]:
+            del self._listing_failures[key]
         return len(self.pending) != before
 
     def _next_job(self, subs, now):
@@ -465,9 +481,10 @@ class RedditPoller:
             return []
         self.next_listing[key] = now + self._listing_interval(len(subs))
         if status != 200:
-            hint = {403: " (private or quarantined?)", 404: " (no such subreddit?)"}.get(status, "")
-            self._log(f"Reddit: r/{name} feed returned {status}{hint}")
+            self._listing_failed(key, name, status, now)
             return []
+        if self._listing_failures.pop(key, 0) >= self._dead_after:
+            self._warn(f"✓ Reddit: r/{name} is answering again")
 
         max_age = config.REDDIT_MAX_POST_AGE_HOURS * 3600
         wanted = self._comments_wanted()
@@ -496,7 +513,32 @@ class RedditPoller:
                   f"comments have had {self._delay() // 60} min to arrive")
         return []
 
+    def _listing_failed(self, key, name, status, now):
+        """Say a listing failed once, when a run of failures starts; report
+        the subreddit dead once, at the dead_after-th; then stay quiet and
+        poll it only every DEAD_LISTING_INTERVAL until it answers."""
+        count = self._listing_failures.get(key, 0) + 1
+        self._listing_failures[key] = count
+        what = f"returned {status}" if isinstance(status, int) else f"request failed ({status})"
+        if count == 1:
+            hint = {403: " (private or quarantined?)", 404: " (no such subreddit, or Reddit "
+                    "refusing this address?)"}.get(status, "")
+            self._log(f"Reddit: r/{name} feed {what}{hint} - not repeated while it keeps failing")
+        elif count == self._dead_after:
+            self._warn(f"⚠ Reddit: r/{name} has failed {count} times in a row (last: {what}) - "
+                       f"muted, and polled hourly, until it answers again")
+        if count >= self._dead_after:
+            self.next_listing[key] = max(self.next_listing.get(key, 0), now + DEAD_LISTING_INTERVAL)
+
+    def dead_subreddits(self):
+        """Subreddits (lower case) whose listing counts as dead."""
+        with self._lock:
+            return [k for k, n in self._listing_failures.items() if n >= self._dead_after]
+
     def _on_thread(self, post, status, body, now):
+        if not isinstance(status, int):
+            self._log(f"Reddit: request failed ({status}): {post['link'][:90]}")
+            status = None
         if status == 429:
             return []
         if status == 200:
