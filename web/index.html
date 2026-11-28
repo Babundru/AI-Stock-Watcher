@@ -753,6 +753,11 @@
             <div class="hint" style="padding:0 16px 8px;">Signals the entry rules turned down, followed as if they had been traded. A rule whose skipped trades would have made money is keeping the app out of winners.</div>
             <div class="rows" id="pp-skip-body"></div>
           </div>
+          <div class="card flush" id="pp-tight-card" style="display:none;">
+            <div class="card-title">Tighter stop <span class="sub" id="pp-tight-sub"></span></div>
+            <div class="hint" style="padding:0 16px 8px;">The same positions with their stop loss capped tighter, followed alongside the live rules. Nothing about the live stop changes; this is only for comparing the two.</div>
+            <div class="rows" id="pp-tight-body"></div>
+          </div>
         </div>
       </section>
 
@@ -1797,6 +1802,7 @@ async function loadPaper() {
   }));
 
   renderSkipped(d.skipped);
+  renderTightStop(d.tight_stop);
 
   // The paper account's chart - only once something has been traded, or
   // there is nothing to draw.
@@ -1827,6 +1833,27 @@ function renderSkipped(k) {
       </div>
     </div>`).join('')
     : `<div class="empty">${s.open ? `None closed yet — ${s.open} being followed.` : 'Nothing skipped yet.'}</div>`;
+}
+
+// The live stop against a tighter one followed on the same positions
+// (tight_stop.py). Shown once a position with a twin has closed.
+function renderTightStop(t) {
+  const card = $('#pp-tight-card');
+  if (!t || !t.trades) { card.style.display = 'none'; return; }
+  card.style.display = 'block';
+  const caps = (t.caps || []).map(c => +(c * 100).toFixed(2) + '%').join('/');
+  $('#pp-tight-sub').textContent = `${caps} cap · ${t.trades} closed · ${t.differs} with a different stop`
+    + (t.trades < 30 ? ' · too few to judge yet' : '');
+  $('#pp-tight-body').innerHTML = [['Live stop', t.live], [`${caps} stop`, t.tight]].map(([name, r]) => `<div class="row-item">
+      <div class="row-main">
+        <div class="row-title"><span class="name">${esc(name)}</span></div>
+        <div class="row-sub">${(r.win_rate * 100).toFixed(0)}% won · ${r.stopped_out} stopped out</div>
+      </div>
+      <div class="row-end">
+        <div class="v ${pctClass(r.expectancy)}">${pctText(r.expectancy)}</div>
+        <div class="s">per trade</div>
+      </div>
+    </div>`).join('');
 }
 
 // --- Paper account: its equity chart ------------------------------------------

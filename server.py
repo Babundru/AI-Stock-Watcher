@@ -504,6 +504,10 @@ def api_paper():
     # beside the record, never mixed into it (shadow_trades.py). Marked at
     # the last watch check's prices, so this costs no extra price call.
     data["skipped"] = backend.shadows.overview() if backend.shadows else None
+    # The live stop against a tighter one on the same positions (tight_stop.py).
+    tight = getattr(backend, 'tight_stops', None)
+    data["tight_stop"] = tight.summary(
+        exclude={t.get('watch_id') for t in paper.trades if t.get('excluded')}) if tight else None
     return jsonify(data)
 
 
