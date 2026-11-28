@@ -135,7 +135,13 @@ instead of model reasoning.
   and the average without the 3 best trades) and the last 14 days, and tells
   the model to judge the running version: the Nov 7 review called the
   pooled +2.24% "encouraging" while v9 stood at -2.6% over 14 trades.
-  `py weekly_review.py` writes one now.
+  `py weekly_review.py` writes one now. Its outcome goes to stdout
+  (journald) as one line - `Weekly review written: ...`, `Weekly review
+  no model answered - ...` or `Weekly review failed: <error> - ...` - and
+  a failure notifies too (issue #9: the Nov 21 review was missing with
+  nothing in journald). After a failure it waits `RETRY_AFTER` (3 h) and
+  tries `MAX_ATTEMPTS` (4) times a weekend at most, counted in
+  `data/reviews/failures.json` so a restart doesn't reset them.
 
 ## Engine 1: Local (`analyzer.py` + `ollama_manager.py`)
 

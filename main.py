@@ -1243,7 +1243,8 @@ class StockAppBackend:
     def _maybe_weekly_review(self):
         """At the weekend, when the last review is a week old, have the
         weekly reviewer (weekly_review.py) propose rule changes - on the
-        panel's worker thread - and say when it is ready."""
+        panel's worker thread - and say when it is ready, or that it failed
+        (weekly_review.due() then spaces out and limits the retries)."""
         analyzer = getattr(self, 'analyzer', None)
         if (not config.WEEKLY_REVIEW or not is_weekend() or self._review_running
                 or not isinstance(analyzer, CloudAnalyzer) or not analyzer.providers
@@ -1255,18 +1256,32 @@ class StockAppBackend:
         providers = list(analyzer.providers)
 
         def job():
+            path, reason = None, "no model answered"
             try:
                 scores = panel.agent_scores(panel.Panel([]).load(),
                                             weekly_review.outcomes(self.paper, self.shadows))
                 path = weekly_review.write_review(providers, self.paper, self.shadows, scores,
                                                   log=self.log)
+            except Exception as e:
+                reason = f"failed: {e}"
+            try:
+                # One line per outcome on stdout too: self.log reaches only
+                # the dashboard's in-memory log, which a restart empties.
                 if path:
+                    weekly_review.clear_failures()
+                    print(f"Weekly review written: {path}", flush=True)
                     self.notifier.notify_system(
                         "Weekly review ready",
                         f"Proposed rule changes are in {path} on the server - nothing has been "
                         f"applied.")
+                else:
+                    message = (f"Weekly review {reason} - "
+                               f"{weekly_review.retry_note(weekly_review.record_failure())}")
+                    self.log(f"📝 {message}")
+                    print(message, flush=True)
+                    self.notifier.notify_system("Weekly review failed", message)
             except Exception as e:
-                self.log(f"📝 Weekly review failed: {e}")
+                self.log(f"📝 Weekly review: reporting its outcome failed: {e}")
             finally:
                 self._review_running = False
         self._panel_pool.submit(job)
