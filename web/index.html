@@ -931,6 +931,8 @@
         <div class="card">
           <div class="card-title">Reddit sources</div>
           <div class="form-grid">
+            <label class="check-row"><span class="txt">Poll Reddit sources<small>Off by default: since Nov 2026 Reddit answers every subreddit with 404 from the server. Your subreddit sources are kept and are polled again when this is on.</small></span>
+              <span class="switch"><input type="checkbox" id="st-reddit-enabled"><span class="track"></span></span></label>
             <label class="check-row"><span class="txt">Let Reddit posts open trades<small>Paper trading. Off: Reddit posts send alerts but never open or close a position — they're retail opinion, not reporting.</small></span>
               <span class="switch"><input type="checkbox" id="st-reddit-trade"><span class="track"></span></span></label>
           </div>
@@ -2546,6 +2548,7 @@ function renderSettings(s) {
   $('#st-allow-shorts').checked = !!s.ALLOW_SHORTS;
   $('#st-notify-shorts').checked = !!s.NOTIFY_SHORTS;
   $('#st-short-impact').value = s.SHORT_MIN_IMPACT || 'CRITICAL';
+  $('#st-reddit-enabled').checked = !!s.REDDIT_ENABLED;
   $('#st-reddit-trade').checked = !!s.REDDIT_CAN_TRADE;
   $('#st-reddit-comments').value = s.REDDIT_COMMENTS_PER_POST ?? 10;
   $('#st-reddit-delay').value = s.REDDIT_COMMENT_DELAY_MIN ?? 30;
@@ -2623,6 +2626,7 @@ $('#st-save').addEventListener('click', async () => {
     ALLOW_SHORTS: $('#st-allow-shorts').checked,
     NOTIFY_SHORTS: $('#st-notify-shorts').checked,
     SHORT_MIN_IMPACT: $('#st-short-impact').value,
+    REDDIT_ENABLED: $('#st-reddit-enabled').checked,
     REDDIT_CAN_TRADE: $('#st-reddit-trade').checked,
     REDDIT_COMMENTS_PER_POST: redditComments,
     REDDIT_COMMENT_DELAY_MIN: redditDelay,

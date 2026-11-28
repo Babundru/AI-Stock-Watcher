@@ -414,6 +414,8 @@ class NewsCollector:
         # one request a minute for the whole app, not per source.
         # A subreddit that keeps failing is reported and muted like a feed.
         self.reddit = RedditPoller(warn=self._warn, dead_after=FEED_DEAD_AFTER_SCANS)
+        # Whether "Reddit sources are off" has been said (_reddit_if_enabled).
+        self._reddit_off_noted = False
         # Set by the scan loop before each scan: the oldest publish time
         # (UTC) still worth fetching, LOOKBACK_MINUTES before the previous
         # scan started. None - the first scan - means LOOKBACK_MINUTES ago.
@@ -760,6 +762,9 @@ class NewsCollector:
         # budget - and it runs alongside the others as one more job.
         reddit = [s for s in sources if self._is_reddit_source(s)]
         others = [s for s in sources if s not in reddit]
+        reddit = self._reddit_if_enabled(reddit)
+        if not reddit and not others:
+            return []
 
         all_articles = []
         with ThreadPoolExecutor(max_workers=min(len(sources), MAX_SCRAPE_WORKERS)) as pool:
@@ -774,8 +779,21 @@ class NewsCollector:
     def fetch_reddit_posts(self):
         """Poll the enabled Reddit sources alone - what the scan loop does
         between weekend scans (see StockAppBackend._wait)."""
-        reddit = [s for s in self.source_mgr.get_sources(enabled_only=True) if self._is_reddit_source(s)]
+        reddit = self._reddit_if_enabled(
+            [s for s in self.source_mgr.get_sources(enabled_only=True) if self._is_reddit_source(s)])
         return self._poll_reddit(reddit) if reddit else []
+
+    def _reddit_if_enabled(self, sources):
+        """`sources` (the Reddit ones), or none while config.REDDIT_ENABLED
+        is off - said once, not every scan."""
+        if getattr(config, 'REDDIT_ENABLED', False):
+            self._reddit_off_noted = False
+            return sources
+        if sources and not self._reddit_off_noted:
+            self._reddit_off_noted = True
+            print(f"Reddit: {len(sources)} subreddit source(s) not polled - Reddit sources are "
+                  f"off (REDDIT_ENABLED, dashboard Settings)")
+        return []
 
     def _poll_reddit(self, sources):
         """One RedditPoller.poll() over the Reddit `sources`. The poller serves
