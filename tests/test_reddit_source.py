@@ -315,6 +315,47 @@ class PollerTests(SettingsMixin, unittest.TestCase):
         poller.poll([])
         self.assertEqual(poller.pending, [])
 
+    def test_refused_subreddit_is_reported_once_then_muted(self):
+        # Since 2026-11-17 every subreddit 404s from the VM (issue #7).
+        logs, warnings = [], []
+        self.clock = FakeClock()
+        self.fetch = FakeFetch()
+        poller = rs.RedditPoller(state_file=os.path.join(self.tmp.name, "s.json"), fetch=self.fetch,
+                                 clock=self.clock, log=logs.append, warn=warnings.append, dead_after=5)
+        for _ in range(20):
+            poller.poll(self.SOURCES)
+            self.clock.advance(11 * 60)
+        self.assertEqual(len(logs), 1, logs)
+        self.assertIn("404", logs[0])
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn("r/stocks", warnings[0])
+        self.assertEqual(poller.dead_subreddits(), ["stocks"])
+        # Dead: polled hourly, not every REDDIT_POLL_MINUTES.
+        self.assertLess(len(self.fetch.calls), 12)
+        # Answering again is reported, and the count starts over.
+        self.fetch.on("/r/stocks/new/", body=feed(post_entry("abc", "Acme news")))
+        self.clock.advance(rs.DEAD_LISTING_INTERVAL)
+        poller.poll(self.SOURCES)
+        self.assertEqual(len(warnings), 2)
+        self.assertIn("again", warnings[1])
+        self.assertEqual(poller.dead_subreddits(), [])
+
+    def test_request_errors_count_too(self):
+        logs = []
+        self.clock = FakeClock()
+
+        def broken(url):
+            raise rs.requests.ConnectionError("refused")
+
+        poller = rs.RedditPoller(state_file=os.path.join(self.tmp.name, "s.json"), fetch=broken,
+                                 clock=self.clock, log=logs.append, dead_after=3)
+        for _ in range(5):
+            poller.poll(self.SOURCES)
+            self.clock.advance(11 * 60)
+        self.assertEqual(len(logs), 2, logs)
+        self.assertIn("ConnectionError", logs[0])
+        self.assertEqual(poller.dead_subreddits(), ["stocks"])
+
     def test_listings_use_at_most_half_the_budget(self):
         subs = [f"sub{i}" for i in range(20)]
         self.assertEqual(rs.RedditPoller._listing_interval(len(subs)), 40 * 60)

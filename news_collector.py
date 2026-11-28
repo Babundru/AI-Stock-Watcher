@@ -412,7 +412,8 @@ class NewsCollector:
         self.session.headers.update(BROWSER_HEADERS)
         # One poller for every Reddit source: Reddit's feed budget is about
         # one request a minute for the whole app, not per source.
-        self.reddit = RedditPoller()
+        # A subreddit that keeps failing is reported and muted like a feed.
+        self.reddit = RedditPoller(warn=self._warn, dead_after=FEED_DEAD_AFTER_SCANS)
         # Set by the scan loop before each scan: the oldest publish time
         # (UTC) still worth fetching, LOOKBACK_MINUTES before the previous
         # scan started. None - the first scan - means LOOKBACK_MINUTES ago.
