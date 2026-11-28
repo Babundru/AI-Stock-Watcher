@@ -334,20 +334,6 @@ MIN_REWARD_RISK = 1.2
 # app went days without a trade.
 MIN_MOVE_ATR_MULT = 1.2
 
-# --- SCREENER (C10) ---
-# A free first pass in front of the paid model: the keyword engine's
-# relevance test (keyword_analyzer.py) - does the article name a company
-# event at all? Over a month 33,969 articles produced 244 alerts, each
-# article costing a full model call.
-#   "off"    - every article goes to the model, as before.
-#   "shadow" - every article still goes to the model, and the screener's
-#              verdict is only recorded: how many it would have dropped, and
-#              how many of those were alerts (stats.json, the log, and
-#              'screened_out' on every trade). The default, until there is
-#              enough of that record to trust it.
-#   "on"     - articles the screener rejects are not sent to the model.
-SCREENER_MODE = "shadow"
-
 # --- AGENT PANEL (C12, panel.py) ---
 # A panel of agents - "priced-in" skeptic, event specialist, historian -
 # each on its own model from
@@ -483,6 +469,13 @@ MAX_OPEN_POSITIONS = 20
 # this many are followed at once; they are priced alongside the real
 # positions on every watch check, so this is a memory bound too.
 MAX_SHADOW_POSITIONS = 20
+
+# A tighter stop loss followed alongside the live one, on the same positions
+# (tight_stop.py, issue #10): each position gets a twin run through the same
+# exits with its stop capped at this instead of STOP_LOSS_PCT, the first-day
+# multiplier applied on top as live. Only reported (paper_report.py, the
+# Paper view) - the live STOP_LOSS_PCT is not affected. 0 turns it off.
+TIGHT_STOP_PCT = 0.03
 
 # --- SHORT SELLING ---
 # Whether negative news on a stock you don't own opens a SHORT position
@@ -695,7 +688,6 @@ USER_SETTINGS = {
     "TAKE_HALF_AT_TARGET": _BOOL,
     "WEEKLY_REVIEW": _BOOL,
     "PANEL_MODE": lambda v: "off" if str(v).strip().lower() == "off" else "shadow",
-    "SCREENER_MODE": lambda v: str(v).strip().lower() if str(v).strip().lower() in ("off", "shadow", "on") else "shadow",
     "EXITS_REGULAR_HOURS_ONLY": _BOOL,
     "ENTRY_MAX_SPREAD_PCT": _FLOAT,
     "ENTRY_MAX_PRICE_AGE_MIN": _FLOAT,
@@ -706,6 +698,7 @@ USER_SETTINGS = {
     "ENTRY_WAIT_FOR_SESSION": _BOOL,
     "QUEUED_SKIP_EVENT_TYPES": _STR,
     "FIRST_DAY_STOP_MULT": _FLOAT,
+    "TIGHT_STOP_PCT": _FLOAT,
     "SKIP_INTRADAY": _BOOL,
     "MAX_OPEN_POSITIONS": _INT,
     "ALLOW_SHORTS": _BOOL,

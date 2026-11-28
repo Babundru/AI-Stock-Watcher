@@ -331,6 +331,47 @@ Shown under Paper trading in the dashboard (`GET /api/paper` ->
   which stays chunked at 25 tickers, so the peak per chunk is unchanged;
   a full book adds one more round trip. Follows `PAPER_TRADING`.
 
+## Tighter-stop twin (`tight_stop.py`, `data/tight_stop.json`)
+
+Issue #10: stop-loss exits are the biggest drain on the record, and the
+`--stops` study (from recorded worst excursions, pessimistic) says a 3%
+stop would have done better - but it is pooled across strategy versions
+and ignores the first-day stop. So a tighter stop is followed forward on
+the live positions themselves. **The live `STOP_LOSS_PCT` is untouched.**
+
+- Each live position gets a twin on its first watch pass (before it has
+  read any bar), stored on the watch as `watch['tight_stop']` and saved
+  with `watches.json` in the write the pass already makes. Positions
+  priced before the twin was switched on get none.
+- The twin is the live rules with `STOP_LOSS_PCT` at `TIGHT_STOP_PCT`
+  (default 0.03, a user setting; 0 turns it off; the cap is stored per
+  twin, so changing it only affects new positions):
+  - settled stop = min(live settled stop, cap) - the same as clamping
+    `STOP_ATR_MULT` x ATR to the lower cap. A calm stock already inside
+    the cap gets an identical twin (`differs: false` in its record).
+  - first-day stop = that x the `FIRST_DAY_STOP_MULT` the position
+    opened with (its `stop_pct / settled_stop_pct`), until the same
+    `first_day_until`; one distance throughout if it opened without one.
+  - the trail behind the best price and the tight trail past the target
+    follow from the stop as they do live. Target, half at target,
+    break-even (`breakeven_gain`), time exit, `max_age`, `no_price` and
+    the size the fixed fees are charged on are the live position's.
+- Run bar by bar through `strategy.update_exit_bar`, called from
+  `main._run_bars` (its `on_bar` hook) on each in-session bar just
+  before the live position reads it. A twin stop fills half the entry
+  spread beyond its level (`fills.exit_fill`, no quote requested).
+- Every stop rule only raises the stop and the twin's distances are
+  never wider, so it is out at or before the live position. When the
+  live one closes (any reason, in `_close_position`) a twin still open
+  goes out at the same price and reason, and one record - live net and
+  reason next to the twin's - is appended to `data/tight_stop.json`
+  (newest 500 kept): the only extra write, once per closed position.
+- Reported in `paper_report.py` (live vs tight: expectancy, win rate,
+  stop-outs, over the same positions, excluded trades left out) and in
+  the dashboard's Paper view (`GET /api/paper` -> `tight_stop`,
+  "Tighter stop" card). Compare once v10 has ~30 closed; follows
+  `PAPER_TRADING`. Nothing is notified.
+
 ## Live prices (`price_lookup.py`)
 
 Single shared helper, `fetch_prices(tickers) -> {ticker: price|None}`,
