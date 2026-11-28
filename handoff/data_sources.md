@@ -36,7 +36,11 @@ come from" are the two halves of the same discovery pipeline).
    timeout and the `MAX_DOWNLOAD_BYTES` cap; feedparser is only ever handed
    bytes, never a URL to fetch itself. Whichever request worked is tried
    first next scan. A server that sends no Content-Type (Business Wire, at
-   times) has feed-looking bytes parsed as XML.
+   times) has feed-looking bytes parsed as XML. When the feed declares its
+   own encoding (`<?xml ... encoding=...?>`), the header's charset is
+   dropped before feedparser sees it (`_parse_feed`): under RFC 3023 a
+   wrong HTTP charset (a UTF-8 feed labelled windows-1252) would override
+   the declaration and turn curly quotes into `â€™`.
 
    A feed's failure is printed once, on the first scan of a run of
    failures, not every scan. A feed that returns no entries - an HTTP error
@@ -108,7 +112,10 @@ A source is auto-classified by URL shape when added
   request error) is logged on its first failure only, reported once - journal
   and dashboard log - after `FEED_DEAD_AFTER_SCANS` failures in a row, then
   polled hourly and silently until it answers, which is reported too
-  (`RedditPoller._listing_failed`).
+  (`RedditPoller._listing_failed`). The failure counts are saved in
+  `data/reddit_state.json` with `next_listing` (no extra write: the file
+  is saved after every request anyway), so a restart doesn't report a
+  dead subreddit's first failure or its death again.
 
 ## Source trust: reporting or opinion (`source_manager.py`)
 
@@ -134,9 +141,14 @@ opinion - so it's set per source: the chip on each dashboard source row
   automated clients, not an app bug. Its feed has no summaries either, so
   such a story reaches the model as its headline alone (see
   `ai_engines.md`) - it used to be dropped unread.
-- A site that answers an article page with 401/403 (FT 403s and
-  MarketWatch 401s the VM) is left alone for `BLOCKED_HOST_SECONDS` (6h)
-  and named once in the journal, not once per story (`_block_host`). After
+- A site that answers article pages with 401/403 (FT 403s and
+  MarketWatch 401s the VM) `REFUSALS_BEFORE_BLOCK` (2) times in a row is
+  left alone for `BLOCKED_HOST_SECONDS` (6h) and named once in the journal,
+  not once per story (`_refused`). The first refusal is logged like any
+  other HTTP error; a page read from the site in between starts the count
+  again. The site counted is the one that refused, after redirects (the
+  response URL), not the feed link's host - a finance.yahoo.com link that
+  redirects to a paywalled publisher pauses the publisher, not Yahoo. After
   the pause one page is tried again; a refusal then extends the pause
   silently, a success clears it. Those stories are still analysed, on the
   feed's headline and summary (both the FT and MarketWatch feeds carry a

@@ -264,6 +264,27 @@ class FeedFallbackTest(unittest.TestCase):
         self.collector._fetch_from_rss(self.URL, "Example", scrape=False)
         self.assertEqual(len(session.calls), 1)
 
+    def test_an_empty_feed_that_starts_failing_says_its_first_error(self):
+        empty = (b'<?xml version="1.0"?><rss version="2.0"><channel><title>t</title>'
+                 b'</channel></rss>')
+        session = _FeedSession(browser=(200, empty), plain=(200, empty))
+        self.collector.session = session
+        with mock.patch('builtins.print') as printed:
+            for _ in range(3):
+                self.collector._fetch_from_rss(self.URL, "Example", scrape=False)
+            self.assertEqual(printed.call_count, 0)
+            session.browser = session.plain = (503, b"")
+            for _ in range(3):
+                self.collector._fetch_from_rss(self.URL, "Example", scrape=False)
+            self.assertEqual(printed.call_count, 1)
+            self.assertIn("HTTP 503", printed.call_args.args[0])
+            # Answering (even empty) ends the run: the next error is said again.
+            session.browser = session.plain = (200, empty)
+            self.collector._fetch_from_rss(self.URL, "Example", scrape=False)
+            session.browser = session.plain = (500, b"")
+            self.collector._fetch_from_rss(self.URL, "Example", scrape=False)
+            self.assertEqual(printed.call_count, 2)
+
     def test_page_that_is_not_a_feed_is_retried_and_counted(self):
         self.collector.session = _FeedSession(browser=(200, b"<html><p>blocked</p>"),
                                               plain=(200, b"<html><p>blocked</p>"),
@@ -296,6 +317,41 @@ class FeedFallbackTest(unittest.TestCase):
         self.assertLess(responses[-1].read, news_collector.MAX_DOWNLOAD_BYTES + 8192 + 1)
 
 
+class FeedCharsetTest(unittest.TestCase):
+    """A wrong charset in the HTTP header must not override the encoding the
+    feed declares itself (curly quotes coming out as "â€™")."""
+
+    TITLE = "Acme’s café — “deal”"
+
+    def body(self, declaration='<?xml version="1.0" encoding="utf-8"?>', encoding='utf-8'):
+        return (f'{declaration}<rss version="2.0"><channel><title>t</title><item>'
+                f'<title>{self.TITLE}</title><link>https://news.example.com/a</link>'
+                f'</item></channel></rss>').encode(encoding)
+
+    def title(self, body, content_type):
+        feed = news_collector._parse_feed(body, content_type, "https://feeds.example.com/x")
+        return feed.entries[0].title
+
+    def test_declared_utf8_wins_over_a_wrong_header_charset(self):
+        for content_type in ('text/xml; charset=ISO-8859-1', 'text/xml; charset=windows-1252',
+                             'application/rss+xml; charset=windows-1252',
+                             'application/rss+xml; charset=iso-8859-2'):
+            with self.subTest(content_type=content_type):
+                self.assertEqual(self.title(self.body(), content_type), self.TITLE)
+
+    def test_header_charset_still_counts_without_a_declaration(self):
+        title = "Acme Łódź deal"
+        body = (f'<rss version="2.0"><channel><title>t</title><item><title>{title}</title>'
+                f'<link>https://news.example.com/a</link></item></channel></rss>').encode('iso-8859-2')
+        feed = news_collector._parse_feed(body, 'application/rss+xml; charset=iso-8859-2', "https://x/f")
+        self.assertEqual(feed.entries[0].title, title)
+
+    def test_a_missing_header_is_still_filled_in(self):
+        feed = news_collector._parse_feed(self.body(), '', "https://x/f")
+        self.assertEqual(feed.entries[0].title, self.TITLE)
+        self.assertFalse(feed.get('bozo'))
+
+
 class BlockedHostTest(unittest.TestCase):
     """A site that 403s/401s article pages (FT, MarketWatch) is not asked
     for every one of its stories, and is mentioned once, not per story."""
@@ -306,12 +362,16 @@ class BlockedHostTest(unittest.TestCase):
         self.collector = NewsCollector(source_mgr=SourceManager(os.path.join(tmp.name, 'sources.json')))
         self.status = 403
         self.gets = []
+        # Link -> where the site redirects it (the response's final URL).
+        self.redirects = {}
         outer = self
 
         class Session:
             def get(self, url, **kwargs):
                 outer.gets.append(url)
-                return _FeedResponse(url, outer.status, b"<p>Acme beat estimates and raised its outlook.</p>",
+                final = outer.redirects.get(url, url)
+                status = outer.status(final) if callable(outer.status) else outer.status
+                return _FeedResponse(final, status, b"<p>Acme beat estimates and raised its outlook.</p>",
                                      "text/html")
 
         self.collector.session = Session()
@@ -324,27 +384,60 @@ class BlockedHostTest(unittest.TestCase):
     def test_refused_site_is_left_alone(self):
         with mock.patch('builtins.print') as printed:
             self.assertEqual(self.scrape("https://www.ft.com/content/1"), [None])
-            self.assertEqual(self.scrape("https://www.ft.com/content/2", "https://www.ft.com/content/3"),
+            self.assertEqual(self.scrape("https://www.ft.com/content/2"), [None])
+            self.assertEqual(self.scrape("https://www.ft.com/content/3", "https://www.ft.com/content/4"),
                              [None, None])
-        self.assertEqual(self.gets, ["https://www.ft.com/content/1"])
-        self.assertEqual(printed.call_count, 1)
-        self.assertIn("www.ft.com", printed.call_args.args[0])
+        self.assertEqual(self.gets, ["https://www.ft.com/content/1", "https://www.ft.com/content/2"])
+        # The first refusal like any HTTP error, then the pause, once.
+        self.assertEqual(printed.call_count, 2)
+        self.assertIn("HTTP 403 error", printed.call_args_list[0].args[0])
+        self.assertIn("www.ft.com refuses", printed.call_args.args[0])
+
+    def test_one_refusal_is_not_a_block(self):
+        with mock.patch('builtins.print'):
+            self.scrape("https://www.cnbc.com/a")
+            self.status = 200
+            self.assertTrue(self.scrape("https://www.cnbc.com/b")[0])
+            # Read in between: the count starts again.
+            self.status = 403
+            self.scrape("https://www.cnbc.com/c")
+            self.scrape("https://www.cnbc.com/d")
+        self.assertEqual(len(self.gets), 4)
+
+    def test_the_site_that_refused_is_blocked_not_the_one_linking_to_it(self):
+        # Yahoo's links redirect to the publisher; the publisher refuses.
+        self.redirects = {f"https://finance.yahoo.com/news/{n}": f"https://www.paywalled.example/{n}"
+                          for n in range(3)}
+        self.status = lambda final: 403 if 'paywalled' in final else 200
+        with mock.patch('builtins.print') as printed:
+            self.scrape("https://finance.yahoo.com/news/0")
+            self.scrape("https://finance.yahoo.com/news/1")
+            self.assertIn("www.paywalled.example refuses", printed.call_args.args[0])
+            self.assertTrue(self.scrape("https://finance.yahoo.com/news/own-story")[0])
+            self.assertEqual(self.scrape("https://www.paywalled.example/direct"), [None])
+        self.assertNotIn("https://www.paywalled.example/direct", self.gets)
 
     def test_tried_again_after_the_pause_and_quiet_if_still_refused(self):
         with mock.patch('builtins.print') as printed, mock.patch.object(news_collector.time, 'time') as clock:
             clock.return_value = 1000.0
             self.scrape("https://www.marketwatch.com/story/a")
+            self.scrape("https://www.marketwatch.com/story/a2")
+            self.assertEqual(printed.call_count, 2)
             clock.return_value = 1000.0 + news_collector.BLOCKED_HOST_SECONDS + 1
+            # After the pause one refusal renews it, silently.
             self.scrape("https://www.marketwatch.com/story/b")
-            self.assertEqual(len(self.gets), 2)
-            self.assertEqual(printed.call_count, 1)
+            self.scrape("https://www.marketwatch.com/story/b2")
+            self.assertEqual(len(self.gets), 3)
+            self.assertEqual(printed.call_count, 2)
             # Answering again: scraped, and a later refusal is reported anew.
             clock.return_value += news_collector.BLOCKED_HOST_SECONDS + 1
             self.status = 200
             self.assertTrue(self.scrape("https://www.marketwatch.com/story/c")[0])
             self.status = 401
             self.scrape("https://www.marketwatch.com/story/d")
-            self.assertEqual(printed.call_count, 2)
+            self.scrape("https://www.marketwatch.com/story/e")
+            self.assertEqual(printed.call_count, 4)
+            self.assertIn("refuses", printed.call_args.args[0])
 
     def test_other_errors_are_not_a_block(self):
         self.status = 500

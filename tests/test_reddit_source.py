@@ -341,6 +341,42 @@ class PollerTests(SettingsMixin, unittest.TestCase):
         self.assertIn("again", warnings[1])
         self.assertEqual(poller.dead_subreddits(), [])
 
+    def test_failure_counts_survive_a_restart(self):
+        logs, warnings = [], []
+        self.clock = FakeClock()
+        self.fetch = FakeFetch()
+        path = os.path.join(self.tmp.name, "s.json")
+
+        def make():
+            return rs.RedditPoller(state_file=path, fetch=self.fetch, clock=self.clock,
+                                   log=logs.append, warn=warnings.append, dead_after=5)
+
+        poller = make()
+        for _ in range(3):
+            poller.poll(self.SOURCES)
+            self.clock.advance(11 * 60)
+        self.assertEqual(len(logs), 1, logs)
+        # Restarted mid-run: the first failure isn't said again, and the
+        # count carries on to "dead" at the same total.
+        poller = make()
+        for _ in range(2):
+            poller.poll(self.SOURCES)
+            self.clock.advance(11 * 60)
+        self.assertEqual(len(logs), 1, logs)
+        self.assertEqual(len(warnings), 1, warnings)
+        # Dead, then restarted: still dead, not reported again.
+        poller = make()
+        self.assertEqual(poller.dead_subreddits(), ["stocks"])
+        poller.poll(self.SOURCES)
+        self.assertEqual((len(logs), len(warnings)), (1, 1))
+
+    def test_a_garbled_failure_count_is_ignored(self):
+        path = os.path.join(self.tmp.name, "s.json")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write('{"listing_failures": {"stocks": "x", "wsb": 4, "bad": -1}}')
+        poller = rs.RedditPoller(state_file=path, fetch=FakeFetch(), clock=FakeClock(), log=lambda m: None)
+        self.assertEqual(poller._listing_failures, {"wsb": 4})
+
     def test_request_errors_count_too(self):
         logs = []
         self.clock = FakeClock()

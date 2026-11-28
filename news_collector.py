@@ -68,12 +68,24 @@ def _looks_like_feed(body):
     return head.startswith(b'<?xml') or b'<rss' in head or b'<feed' in head or b'<rdf:rdf' in head
 
 
+_XML_DECLARED_ENCODING = re.compile(rb'^(?:\xef\xbb\xbf)?\s*<\?xml[^>]*\bencoding\s*=', re.I)
+
+
 def _parse_feed(body, content_type, url):
     """feedparser over downloaded bytes. A server that sends no Content-Type
     (Business Wire, at times) got the document flagged "no Content-type
-    specified"; bytes that look like a feed are XML, so say so."""
+    specified"; bytes that look like a feed are XML, so say so.
+
+    When the document declares its own encoding (<?xml ... encoding=...?>),
+    the header's charset is dropped: feedparser follows RFC 3023, where an
+    HTTP charset overrides the declaration, and a server that labels a
+    UTF-8 feed "charset=windows-1252" then garbled every curly quote into
+    "â€™". The document knows its encoding better than the server's
+    default. Without a declaration the header's charset is kept."""
     if not content_type and _looks_like_feed(body):
         content_type = 'application/xml'
+    elif content_type and ';' in content_type and _XML_DECLARED_ENCODING.match(body[:512]):
+        content_type = content_type.split(';', 1)[0].strip()
     headers = {'content-location': url}
     if content_type:
         headers['content-type'] = content_type
@@ -188,8 +200,17 @@ SCRAPE_RETRY_SECONDS = 10 * 60
 # line. Its pages are left alone this long, and the story goes to the model
 # on what its feed gave - the headline and the summary, which the FT and
 # MarketWatch feeds both carry - like any story whose page couldn't be read.
+#
+# The refusal that counts is the one from the site that sent it: an article
+# link often redirects (finance.yahoo.com to the paywalled publisher), and
+# blocking the link's host would stop every story behind it. One refusal is
+# not a block - a site can 403 a single page - so the pause starts at
+# REFUSALS_BEFORE_BLOCK refusals in a row from the same site (a page read
+# from it in between starts the count again). After a pause, one refusal
+# renews it. Hosts counted are kept to MAX_BLOCKED_HOSTS, oldest dropped.
 BLOCKED_HOST_SECONDS = 6 * 3600
 BLOCKING_STATUSES = (401, 403)
+REFUSALS_BEFORE_BLOCK = 2
 MAX_BLOCKED_HOSTS = 64
 
 # A Nitter instance that failed is left alone this long.
@@ -427,6 +448,9 @@ class NewsCollector:
         # Host -> time.time() its article pages may be fetched again; see
         # BLOCKED_HOST_SECONDS. Under _scraped_lock too.
         self._blocked_hosts = collections.OrderedDict()
+        # Host -> refusals in a row not yet a block (REFUSALS_BEFORE_BLOCK).
+        # Under _scraped_lock, bounded by MAX_BLOCKED_HOSTS.
+        self._refusals = collections.OrderedDict()
         # Nitter instance -> time.time() it may be tried again, and the one
         # that answered last (tried first next time).
         self._nitter_down_until = {}
@@ -434,6 +458,12 @@ class NewsCollector:
         # Feed URL -> scans in a row it returned no entries (see
         # FEED_DEAD_AFTER_SCANS). Bounded by the number of sources.
         self._feed_misses = {}
+        # Feed URLs whose last fetch raised (an HTTP error, a page that isn't
+        # a feed): a run of errors is said once, on its first. Kept apart
+        # from _feed_misses, which counts empty answers too - a feed that
+        # was empty and then broke would never have said its error.
+        # Bounded by the number of sources.
+        self._feed_erroring = set()
         # Feed URLs that answer the plain request rather than the browser
         # one (see _load_feed). Bounded by the number of sources.
         self._plain_feeds = set()
@@ -516,7 +546,10 @@ class NewsCollector:
         except requests.exceptions.HTTPError as e:
             status = e.response.status_code
             if status in BLOCKING_STATUSES:
-                self._block_host(url, status)
+                # The site that refused, after any redirects - not
+                # necessarily the one the feed linked to.
+                if not self._refused(getattr(e.response, 'url', None) or url, status):
+                    print(f"✗ HTTP {status} error: {url[:80]}...")
             else:
                 print(f"✗ HTTP {status} error: {url[:80]}...")
             return None
@@ -535,16 +568,25 @@ class NewsCollector:
             if soup is not None:
                 soup.decompose()
 
-    def _block_host(self, url, status):
-        """Leave a site that refused an article page alone for
+    def _refused(self, url, status):
+        """Count a 401/403 from the site serving `url`; at
+        REFUSALS_BEFORE_BLOCK in a row, leave it alone for
         BLOCKED_HOST_SECONDS. Said once per site, not once per article:
         after the pause one page is tried again, and a refusal then extends
-        the pause silently."""
+        the pause silently. Returns whether the site is now paused (said
+        or already known), so the caller prints nothing more."""
         host = _host(url)
         if not host:
-            return
+            return False
         with self._scraped_lock:
             known = host in self._blocked_hosts
+            if not known:
+                count = self._refusals.pop(host, 0) + 1
+                if count < REFUSALS_BEFORE_BLOCK:
+                    self._refusals[host] = count
+                    while len(self._refusals) > MAX_BLOCKED_HOSTS:
+                        self._refusals.popitem(last=False)
+                    return False
             self._blocked_hosts[host] = time.time() + BLOCKED_HOST_SECONDS
             self._blocked_hosts.move_to_end(host)
             while len(self._blocked_hosts) > MAX_BLOCKED_HOSTS:
@@ -553,6 +595,7 @@ class NewsCollector:
             print(f"✗ {host} refuses article pages (HTTP {status}) - not scraping it for "
                   f"{BLOCKED_HOST_SECONDS // 3600}h; its stories are judged on the feed's "
                   f"headline and summary")
+        return True
 
     def _scrape_filing(self, index_url):
         """The text of an 8-K's press release (or of the 8-K itself), from
@@ -591,6 +634,7 @@ class NewsCollector:
             if text:
                 # Answering again: a later refusal is worth a line again.
                 self._blocked_hosts.pop(host, None)
+                self._refusals.pop(host, None)
             self._scraped[url] = (now, text)
             self._scraped.move_to_end(url)
             while len(self._scraped) > SCRAPE_CACHE_SIZE:
@@ -930,11 +974,13 @@ class NewsCollector:
             # then quiet until it answers again, or until it has failed
             # FEED_DEAD_AFTER_SCANS times and _note_feed reports it dead. A
             # line every scan was ~900 journal lines a day per broken feed.
-            if not self._feed_misses.get(feed_url):
+            if feed_url not in self._feed_erroring:
+                self._feed_erroring.add(feed_url)
                 print(f"✗ Feed {source_name} failed ({_feed_error(e)}): {feed_url[:80]} - "
                       f"not repeated while it keeps failing")
             self._note_feed(feed_url, source_name, False)
             return []
+        self._feed_erroring.discard(feed_url)
         self._note_feed(feed_url, source_name, bool(feed.entries))
         try:
             return self._feed_to_articles(feed, source_name, limit, match, scrape)
