@@ -96,6 +96,20 @@ A source is auto-classified by URL shape when added
   `REDDIT_CAN_TRADE` is on. Throughput is roughly 40-50 analysed posts an
   hour in total, whatever the number of subreddits.
 
+  **Off by default since Nov 2026** (`REDDIT_ENABLED = False`): from
+  2026-11-17 Reddit has answered every subreddit feed with 404 from the
+  VM's address - r/wallstreetbets and other real subreddits alike - and
+  there is no approved OAuth app to fall back on (issue #7). The Reddit
+  sources stay in `data/news_sources.json`; while the switch is off they are
+  not polled, and the journal says so once. To re-enable: the "Poll Reddit
+  sources" toggle in the dashboard's Settings (or `"REDDIT_ENABLED": true`
+  in `data/settings.json`); it applies from the next scan. When on, a
+  subreddit whose listing keeps failing (any status but 200/429, or a
+  request error) is logged on its first failure only, reported once - journal
+  and dashboard log - after `FEED_DEAD_AFTER_SCANS` failures in a row, then
+  polled hourly and silently until it answers, which is reported too
+  (`RedditPoller._listing_failed`).
+
 ## Source trust: reporting or opinion (`source_manager.py`)
 
 Every custom source has `trust`, `reporting` or `opinion`
