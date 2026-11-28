@@ -105,7 +105,7 @@ salience-weighted regex scorer (see `data_sources.md` for its algorithm),
 returning the same shape but computed from `data/keywords.json` weights
 instead of model reasoning.
 
-## Screener, agent panel, weekly reviewer (Oct 2026, `CHANGE.md` C10/C12)
+## Screener, agent panel, weekly reviewer (Oct 2026; issues #11, #12)
 
 - **Screener** (`main._screen`, `SCREENER_MODE`): the keyword engine's
   relevance test run in front of the model. Default `shadow` - it decides

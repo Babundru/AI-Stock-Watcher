@@ -56,8 +56,8 @@ SHORT = strategy.SHORT
 # Flat since strategy v9: the model's confidence turned out inversely related
 # to results (Oct 2026 review: 60-69 averaged +7.7% a trade, 80+ -10.4%), so
 # leaning on it made the losers the biggest positions. The scale is kept for
-# whatever replaces it - sizing by the event type's own record (CHANGE.md
-# C9), once there are enough trades per type to fit it.
+# whatever replaces it - sizing by the event type's own record (issue
+# #13), once there are enough trades per type to fit it.
 CONFIDENCE_LOW, CONFIDENCE_HIGH = 60, 100
 CONVICTION_LOW, CONVICTION_HIGH = 1.0, 1.0
 # CRITICAL was x1.15 until strategy v9; the Oct 2026 review found CRITICAL

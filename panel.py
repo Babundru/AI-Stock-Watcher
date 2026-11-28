@@ -1,5 +1,5 @@
 """A panel of analysis agents, run beside the single-prompt pipeline in
-shadow mode (CHANGE.md C12). It decides nothing yet: every agent's vote on
+shadow mode (issue #12). It decides nothing yet: every agent's vote on
 every alert is recorded (data/panel_votes.json), so once trades have closed
 it can be measured which agents' votes predict results (paper_report.py),
 and the panel switched live only if it beats the pipeline's expectancy.

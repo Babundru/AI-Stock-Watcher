@@ -55,7 +55,7 @@ regular session like every exit - could first fire at 09:35. Positions now
 open only in the regular session too, and a move past
 `EXHAUSTED_MAX_ATR_MULT` (then 6) daily ranges is `exhausted` whatever the
 AI's expected move (which had just repeated the headline's "65%").
-Strategy `v9` (Oct 2026, from the review in `CHANGE.md`) changed entries
+Strategy `v9` (from the Oct 2026 strategy review) changed entries
 and exits together - each part has its own setting, so it can be switched
 off and judged on its own: a headline that reports the move is refused
 (`reported`), `EXHAUSTED_MAX_ATR_MULT` 6 -> 4, CRITICAL sizes a position

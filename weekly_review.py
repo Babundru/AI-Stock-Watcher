@@ -1,7 +1,7 @@
-"""The weekly reviewer agent (CHANGE.md C12): once a week it reads the
+"""The weekly reviewer agent (issue #12): once a week it reads the
 closed trades, the skipped trades and the agent panel's record, and writes
-proposed rule changes for a human to approve - the analysis at the top of
-CHANGE.md, done automatically. It changes nothing itself.
+proposed rule changes for a human to approve - the Oct 2026 strategy
+review, done automatically. It changes nothing itself.
 
     py weekly_review.py         write a review now (data/reviews/)
 
