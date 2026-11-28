@@ -1224,7 +1224,7 @@ class StockAppBackend:
     def _run_panel(self, article, analysis, decision):
         """Put an alert that reached the price check before the agent panel
         (panel.py), in shadow mode: its votes are recorded, nothing it says
-        changes the trade. On a worker thread of its own - five model calls
+        changes the trade. On a worker thread of its own - its model calls
         must not hold up the scan - with snapshots of what it reads."""
         analyzer = getattr(self, 'analyzer', None)
         if (config.PANEL_MODE != 'shadow' or not isinstance(analyzer, CloudAnalyzer)
