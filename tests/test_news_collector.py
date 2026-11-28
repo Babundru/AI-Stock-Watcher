@@ -296,5 +296,63 @@ class FeedFallbackTest(unittest.TestCase):
         self.assertLess(responses[-1].read, news_collector.MAX_DOWNLOAD_BYTES + 8192 + 1)
 
 
+class BlockedHostTest(unittest.TestCase):
+    """A site that 403s/401s article pages (FT, MarketWatch) is not asked
+    for every one of its stories, and is mentioned once, not per story."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.collector = NewsCollector(source_mgr=SourceManager(os.path.join(tmp.name, 'sources.json')))
+        self.status = 403
+        self.gets = []
+        outer = self
+
+        class Session:
+            def get(self, url, **kwargs):
+                outer.gets.append(url)
+                return _FeedResponse(url, outer.status, b"<p>Acme beat estimates and raised its outlook.</p>",
+                                     "text/html")
+
+        self.collector.session = Session()
+
+    def scrape(self, *urls):
+        articles = [{'url': u, 'content': None} for u in urls]
+        self.collector._scrape_many(articles)
+        return [a['content'] for a in articles]
+
+    def test_refused_site_is_left_alone(self):
+        with mock.patch('builtins.print') as printed:
+            self.assertEqual(self.scrape("https://www.ft.com/content/1"), [None])
+            self.assertEqual(self.scrape("https://www.ft.com/content/2", "https://www.ft.com/content/3"),
+                             [None, None])
+        self.assertEqual(self.gets, ["https://www.ft.com/content/1"])
+        self.assertEqual(printed.call_count, 1)
+        self.assertIn("www.ft.com", printed.call_args.args[0])
+
+    def test_tried_again_after_the_pause_and_quiet_if_still_refused(self):
+        with mock.patch('builtins.print') as printed, mock.patch.object(news_collector.time, 'time') as clock:
+            clock.return_value = 1000.0
+            self.scrape("https://www.marketwatch.com/story/a")
+            clock.return_value = 1000.0 + news_collector.BLOCKED_HOST_SECONDS + 1
+            self.scrape("https://www.marketwatch.com/story/b")
+            self.assertEqual(len(self.gets), 2)
+            self.assertEqual(printed.call_count, 1)
+            # Answering again: scraped, and a later refusal is reported anew.
+            clock.return_value += news_collector.BLOCKED_HOST_SECONDS + 1
+            self.status = 200
+            self.assertTrue(self.scrape("https://www.marketwatch.com/story/c")[0])
+            self.status = 401
+            self.scrape("https://www.marketwatch.com/story/d")
+            self.assertEqual(printed.call_count, 2)
+
+    def test_other_errors_are_not_a_block(self):
+        self.status = 500
+        with mock.patch('builtins.print'):
+            self.scrape("https://www.cnbc.com/a")
+            self.scrape("https://www.cnbc.com/b")
+        self.assertEqual(len(self.gets), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

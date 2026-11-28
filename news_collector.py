@@ -91,6 +91,13 @@ def _feed_error(error):
     return type(error).__name__
 
 
+def _host(url):
+    try:
+        return (urlparse(url or '').hostname or '').lower()
+    except ValueError:
+        return ''
+
+
 def _norm_url(url):
     return (url or '').strip().lower().rstrip('/')
 
@@ -174,6 +181,16 @@ SCRAPE_CACHE_SIZE = 64
 # A page that couldn't be scraped is tried again after this long, not on
 # every scan.
 SCRAPE_RETRY_SECONDS = 10 * 60
+
+# A site that answers an article page with 401/403 is refusing automated
+# readers or the paywall is up (FT 403s, MarketWatch 401s the VM), not having
+# a bad minute: every one of its stories got a doomed fetch and an error
+# line. Its pages are left alone this long, and the story goes to the model
+# on what its feed gave - the headline and the summary, which the FT and
+# MarketWatch feeds both carry - like any story whose page couldn't be read.
+BLOCKED_HOST_SECONDS = 6 * 3600
+BLOCKING_STATUSES = (401, 403)
+MAX_BLOCKED_HOSTS = 64
 
 # A Nitter instance that failed is left alone this long.
 NITTER_BACKOFF_SECONDS = 30 * 60
@@ -404,6 +421,9 @@ class NewsCollector:
         # Filled from the scrape pool's threads, hence the lock.
         self._scraped = collections.OrderedDict()
         self._scraped_lock = threading.Lock()
+        # Host -> time.time() its article pages may be fetched again; see
+        # BLOCKED_HOST_SECONDS. Under _scraped_lock too.
+        self._blocked_hosts = collections.OrderedDict()
         # Nitter instance -> time.time() it may be tried again, and the one
         # that answered last (tried first next time).
         self._nitter_down_until = {}
@@ -491,7 +511,11 @@ class NewsCollector:
             print(f"✗ Timeout scraping: {url[:80]}...")
             return None
         except requests.exceptions.HTTPError as e:
-            print(f"✗ HTTP {e.response.status_code} error: {url[:80]}...")
+            status = e.response.status_code
+            if status in BLOCKING_STATUSES:
+                self._block_host(url, status)
+            else:
+                print(f"✗ HTTP {status} error: {url[:80]}...")
             return None
         except ConsentWall:
             print(f"✗ Cookie-consent page instead of the article: {url[:80]}...")
@@ -507,6 +531,25 @@ class NewsCollector:
             # process from ratcheting upward one scan cycle at a time.
             if soup is not None:
                 soup.decompose()
+
+    def _block_host(self, url, status):
+        """Leave a site that refused an article page alone for
+        BLOCKED_HOST_SECONDS. Said once per site, not once per article:
+        after the pause one page is tried again, and a refusal then extends
+        the pause silently."""
+        host = _host(url)
+        if not host:
+            return
+        with self._scraped_lock:
+            known = host in self._blocked_hosts
+            self._blocked_hosts[host] = time.time() + BLOCKED_HOST_SECONDS
+            self._blocked_hosts.move_to_end(host)
+            while len(self._blocked_hosts) > MAX_BLOCKED_HOSTS:
+                self._blocked_hosts.popitem(last=False)
+        if not known:
+            print(f"✗ {host} refuses article pages (HTTP {status}) - not scraping it for "
+                  f"{BLOCKED_HOST_SECONDS // 3600}h; its stories are judged on the feed's "
+                  f"headline and summary")
 
     def _scrape_filing(self, index_url):
         """The text of an 8-K's press release (or of the 8-K itself), from
@@ -527,17 +570,24 @@ class NewsCollector:
     def _scrape_cached(self, url):
         """scrape_article through the scrape cache: a page already scraped
         for an article still waiting to be analysed is not fetched again,
-        nor is one that failed within SCRAPE_RETRY_SECONDS."""
+        nor is one that failed within SCRAPE_RETRY_SECONDS, nor any page on
+        a site that is refusing article requests (see BLOCKED_HOST_SECONDS)."""
         now = time.time()
+        host = _host(url)
         with self._scraped_lock:
             hit = self._scraped.get(url)
             if hit and (hit[1] is not None or now - hit[0] < SCRAPE_RETRY_SECONDS):
                 self._scraped.move_to_end(url)
                 return hit[1]
+            if self._blocked_hosts.get(host, 0) > now:
+                return None
         text = self.scrape_article(url)
         if text:
             text = text[:MAX_CONTENT_CHARS]
         with self._scraped_lock:
+            if text:
+                # Answering again: a later refusal is worth a line again.
+                self._blocked_hosts.pop(host, None)
             self._scraped[url] = (now, text)
             self._scraped.move_to_end(url)
             while len(self._scraped) > SCRAPE_CACHE_SIZE:
