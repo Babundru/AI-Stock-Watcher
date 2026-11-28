@@ -29,9 +29,21 @@ come from" are the two halves of the same discovery pipeline).
      City AM. No free LSE RNS feed exists any more; Euronews
      Business (406 to the VM on every scan) was dropped in Nov 2026.
 
-   A feed that returns no entries for `FEED_DEAD_AFTER_SCANS` (30) scans in
-   a row is reported once - journal and dashboard log - and its per-scan
-   error lines are muted until it answers again (`_note_feed`).
+   Each feed is downloaded with the browser headers and, if that gets an
+   HTTP error or a page that isn't a feed, once more with feedparser's own
+   User-Agent and none of the browser headers (`_load_feed`,
+   `PLAIN_FEED_HEADERS`) - both through `_get`, so both have the 15s
+   timeout and the `MAX_DOWNLOAD_BYTES` cap; feedparser is only ever handed
+   bytes, never a URL to fetch itself. Whichever request worked is tried
+   first next scan. A server that sends no Content-Type (Business Wire, at
+   times) has feed-looking bytes parsed as XML.
+
+   A feed's failure is printed once, on the first scan of a run of
+   failures, not every scan. A feed that returns no entries - an HTTP error
+   neither request fixes, a page that isn't a feed, an empty feed - for
+   `FEED_DEAD_AFTER_SCANS` (30) scans in a row is reported once - journal
+   and dashboard log - and from then on gets one request a scan, silently,
+   until it answers again (`_note_feed`), which is reported too.
 2. **Custom sources** (`fetch_from_custom_sources`): whatever the user
    added via the dashboard/GUI, stored in `data/news_sources.json`
    (`source_manager.py`). Fetched concurrently, one thread per source.
