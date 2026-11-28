@@ -15,6 +15,7 @@ from config import PAPER_COST_PCT, PAPER_BENCHMARK, PAPER_BENCHMARK_EU
 from panel import Panel, agent_scores
 from paper_trader import PaperTrader
 from shadow_trades import RULE_LABELS, ShadowBook
+from tight_stop import TightStopBook
 
 # Below this many closed trades, every figure in the report is noise: a run
 # of five lucky alerts looks identical to an edge. Stated up front rather
@@ -41,6 +42,24 @@ def print_skipped():
     if summary['closed']:
         print("    (a rule whose skipped trades show a positive expectancy is keeping\n"
               "     the app out of winners - same small-sample caveat as above)")
+
+
+def print_tight_stop(paper):
+    """The live stop against a tighter one followed on the same positions
+    (tight_stop.py) - the forward version of --stops."""
+    excluded = {t.get('watch_id') for t in paper.trades if t.get('excluded')}
+    s = TightStopBook(cost_pct=PAPER_COST_PCT).summary(exclude=excluded)
+    if not s['trades']:
+        return
+    caps = "/".join(f"{c * 100:g}%" for c in s['caps']) or "?"
+    print(f"\n  Tighter stop ({caps} cap), followed on the same {s['trades']} closed positions "
+          f"({s['differs']} with a different stop):")
+    print(f"    {'':<8} {'expectancy':>12} {'win rate':>10} {'stopped out':>13}")
+    for name, row in (("live", s['live']), ("tight", s['tight'])):
+        print(f"    {name:<8} {pct(row['expectancy']):>12} "
+              f"{row['win_rate'] * 100:>9.1f}% {row['stopped_out']:>13}")
+    if s['trades'] < MIN_MEANINGFUL_TRADES:
+        print(f"    (fewer than {MIN_MEANINGFUL_TRADES} - too few to choose between them yet)")
 
 
 def print_panel(paper):
@@ -153,7 +172,7 @@ def main():
                        ("By prompt version", "by_prompt"),
                        ("By event type", "by_event_type"),
                        ("By news source", "by_source"),
-                       ("By screener verdict", "by_screener")):
+                       ("By screener verdict (removed, old trades)", "by_screener")):
         print(f"\n  {label}:")
         for name, row in stats[key].items():
             print(f"    {name:<18} {row['trades']:>3} trades  "
@@ -178,6 +197,7 @@ def main():
                   f"{pct(t['net_pct']):>9}  {t['reason']}")
 
     print_skipped()
+    print_tight_stop(paper)
     print_panel(paper)
 
     if '--stops' not in args and '--stop' not in args:

@@ -14,6 +14,7 @@ from watch_manager import WatchManager
 from paper_trader import PaperTrader
 from broker import Broker
 from shadow_trades import ShadowBook
+from tight_stop import TightStopBook
 from source_manager import article_trust, OPINION
 import costs
 import fills
@@ -164,6 +165,9 @@ class StockAppBackend:
         # traded, so the rules themselves can be judged - see
         # shadow_trades.py. Part of the paper record, so the same switch.
         self.shadows = ShadowBook(cost_pct=PAPER_COST_PCT) if PAPER_TRADING else None
+        # A tighter stop followed on the live positions themselves, for
+        # comparison only - see tight_stop.py. Same switch.
+        self.tight_stops = TightStopBook(cost_pct=PAPER_COST_PCT) if PAPER_TRADING else None
         # The paper trades mirrored on an IBKR paper account, to check the
         # simulated fills against real ones - see broker.py. Follows the
         # paper ledger, so needs it on.
@@ -272,6 +276,8 @@ class StockAppBackend:
             self.paper.cost_pct = config.PAPER_COST_PCT
         if self.shadows:
             self.shadows.cost_pct = config.PAPER_COST_PCT
+        if getattr(self, 'tight_stops', None):
+            self.tight_stops.cost_pct = config.PAPER_COST_PCT
         self.log(f"Settings applied: engine = {self.engine_description()}")
 
     def _load_processed_urls(self):
@@ -309,10 +315,7 @@ class StockAppBackend:
     
     def _load_stats(self):
         """Load persisted scan/alert/skip counters from disk (survives a restart)."""
-        # The screener's record (_screen): articles it judged, rejected, and
-        # alerts among the rejected - what it would have cost to switch on.
-        defaults = {'scanned': 0, 'alerts': 0, 'skipped': 0,
-                    'screened': 0, 'screened_out': 0, 'screener_missed_alerts': 0}
+        defaults = {'scanned': 0, 'alerts': 0, 'skipped': 0}
         if os.path.exists(self.stats_file):
             try:
                 with open(self.stats_file, 'r', encoding='utf-8') as f:
@@ -794,17 +797,6 @@ class StockAppBackend:
         # Get portfolio tickers for context
         portfolio_tickers = list(self.portfolio_mgr.get_portfolio().keys())
 
-        # The free first pass (config.SCREENER_MODE). In "on" mode an
-        # article it rejects never reaches the paid model.
-        screened_out = self._screen(company_hint, article, open_markets)
-        if screened_out and config.SCREENER_MODE == 'on':
-            self.log("   ⊘ Screener: no company event in it - not sent to the AI")
-            self._mark_processed(url, title)
-            self.stats['scanned'] += 1
-            self.stats['skipped'] += 1
-            self.status("Idle")
-            return True
-
         # Analyze
         self.log(f"   🔍 Analyzing with {self.engine_name()}...")
         self.status(f"Analyzing: {title[:48]}")
@@ -823,7 +815,6 @@ class StockAppBackend:
         self.stats['scanned'] += 1
         if analysis:
             analysis['analysed_at'] = now_local().isoformat()
-            analysis['screened_out'] = screened_out
         if not analysis:
             self.log(f"   ⊘ No analysis results (article may not match criteria)")
             self.stats['skipped'] += 1
@@ -858,10 +849,6 @@ class StockAppBackend:
             return
 
         direction = LONG if sentiment == 'POSITIVE' else SHORT
-        if screened_out:
-            # The screener's misses: in "on" mode this alert would not exist.
-            self.stats['screener_missed_alerts'] = self.stats.get('screener_missed_alerts', 0) + 1
-            self.log("   🔎 (the screener would have dropped this article)")
 
         # News that contradicts an open position closes it first - whatever
         # happens next. The old code ignored it ("already has an open
@@ -929,26 +916,6 @@ class StockAppBackend:
 
         self._run_panel(article, analysis, decision)
         self.status("Idle")
-
-    def _screen(self, company_hint, article, open_markets):
-        """The screener's verdict on an article (config.SCREENER_MODE): True
-        when it would drop it, False when it would pass it on, None when it
-        is off - or when the keyword engine is the analysis engine anyway.
-        Counted in the stats either way."""
-        if (config.SCREENER_MODE not in ('shadow', 'on')
-                or isinstance(getattr(self, 'analyzer', None), KeywordAnalyzer)):
-            return None
-        if getattr(self, '_screener', None) is None:
-            self._screener = KeywordAnalyzer()
-        try:
-            dropped = self._screener.analyze_article(company_hint, article, open_markets) is None
-        except Exception as e:
-            self.log(f"   (screener failed: {e})")
-            return None
-        self.stats['screened'] = self.stats.get('screened', 0) + 1
-        if dropped:
-            self.stats['screened_out'] = self.stats.get('screened_out', 0) + 1
-        return dropped
 
     @staticmethod
     def _may_trade_on(article):
@@ -1282,7 +1249,8 @@ class StockAppBackend:
     def _maybe_weekly_review(self):
         """At the weekend, when the last review is a week old, have the
         weekly reviewer (weekly_review.py) propose rule changes - on the
-        panel's worker thread - and say when it is ready."""
+        panel's worker thread - and say when it is ready, or that it failed
+        (weekly_review.due() then spaces out and limits the retries)."""
         analyzer = getattr(self, 'analyzer', None)
         if (not config.WEEKLY_REVIEW or not is_weekend() or self._review_running
                 or not isinstance(analyzer, CloudAnalyzer) or not analyzer.providers
@@ -1294,18 +1262,32 @@ class StockAppBackend:
         providers = list(analyzer.providers)
 
         def job():
+            path, reason = None, "no model answered"
             try:
                 scores = panel.agent_scores(panel.Panel([]).load(),
                                             weekly_review.outcomes(self.paper, self.shadows))
                 path = weekly_review.write_review(providers, self.paper, self.shadows, scores,
                                                   log=self.log)
+            except Exception as e:
+                reason = f"failed: {e}"
+            try:
+                # One line per outcome on stdout too: self.log reaches only
+                # the dashboard's in-memory log, which a restart empties.
                 if path:
+                    weekly_review.clear_failures()
+                    print(f"Weekly review written: {path}", flush=True)
                     self.notifier.notify_system(
                         "Weekly review ready",
                         f"Proposed rule changes are in {path} on the server - nothing has been "
                         f"applied.")
+                else:
+                    message = (f"Weekly review {reason} - "
+                               f"{weekly_review.retry_note(weekly_review.record_failure())}")
+                    self.log(f"📝 {message}")
+                    print(message, flush=True)
+                    self.notifier.notify_system("Weekly review failed", message)
             except Exception as e:
-                self.log(f"📝 Weekly review failed: {e}")
+                self.log(f"📝 Weekly review: reporting its outcome failed: {e}")
             finally:
                 self._review_running = False
         self._panel_pool.submit(job)
@@ -1323,7 +1305,6 @@ class StockAppBackend:
             'analysed_at': analysis.get('analysed_at'),
             'event_type': analysis.get('event_type'),
             'reported_move_pct': analysis.get('reported_move_pct'),
-            'screened_out': analysis.get('screened_out'),
         }
 
     def _entry_fill(self, ticker, direction, context, article):
@@ -1431,11 +1412,14 @@ class StockAppBackend:
             return None
         self.log(f"  💱 Exit {fills.describe(fill)}")
 
+        trade = None
         if self.paper:
             trade = self.paper.close_trade(closed, price, benchmark_price, fill)
             if trade:
                 self.log(f"  📒 Paper trade #{len(self.paper.closed())}: "
                          f"{trade['net_pct'] * 100:+.2f}% after costs")
+        if getattr(self, 'tight_stops', None):
+            self._settle_tight_stop(closed, trade, price, now)
         if getattr(self, 'broker', None):
             self.broker.close_position(closed, reason, price)
 
@@ -1472,6 +1456,19 @@ class StockAppBackend:
             except Exception as e:
                 self.log(f"  (alert view update failed: {e})")
         return price
+
+    def _settle_tight_stop(self, watch, trade, price, now):
+        """Book the closed position's tighter-stop twin (tight_stop.py) next
+        to its live result. Never allowed to get in the way of the close."""
+        try:
+            record = self.tight_stops.settle(watch, trade, price, now)
+        except Exception as e:
+            self.log(f"  (tight-stop comparison not recorded: {e})")
+            return
+        if record and record['live_net_pct'] is not None:
+            self.log(f"  🪢 With a {record['cap_pct'] * 100:.0f}% stop cap: "
+                     f"{record['tight_net_pct'] * 100:+.2f}% ({record['tight_reason']}) vs "
+                     f"{record['live_net_pct'] * 100:+.2f}% live")
 
     def close_watch_manually(self, watch_id):
         """User-initiated exit - the "Sell" button on an open paper
@@ -1576,10 +1573,17 @@ class StockAppBackend:
         # This pass's in-session prices of the open positions, for the paper
         # account's marked-to-market graph (PaperTrader.record_marks).
         marks = {}
+        tight = getattr(self, 'tight_stops', None)
         for watch in open_watches:
             ticker = watch['ticker']
             self._seed_last_price(watch)
-            seen = self._run_bars(watch, bars.get(ticker) or [], now, cost)
+            # The tighter-stop twin (tight_stop.py) reads the same bars, so
+            # it costs no request of its own; it is saved with the watch.
+            on_bar = None
+            if tight and tight.attach(watch):
+                def on_bar(row, when, in_session, watch=watch):
+                    tight.step(watch, row, cost, when, in_session)
+            seen = self._run_bars(watch, bars.get(ticker) or [], now, cost, on_bar)
             if seen['close'] is not None:
                 if seen['in_session']:
                     marks[watch['id']] = seen['close']
@@ -1659,7 +1663,7 @@ class StockAppBackend:
                 ts, datetime.timezone.utc).isoformat()
 
     @staticmethod
-    def _run_bars(position, rows, now, cost):
+    def _run_bars(position, rows, now, cost, on_bar=None):
         """Put the 1-minute bars `position` hasn't seen yet through its exit
         rules, oldest first, stopping at the first exit. Mutates `position`
         (stop ratchet, last_bar_ts, last_price, last_price_at).
@@ -1672,6 +1676,9 @@ class StockAppBackend:
         they are a handful of shares at a spread no real exit would cross,
         and an overnight gap is still there at the open - the first price
         the position could really have got.
+
+        `on_bar(bar, when, in_session)` is called with each bar the exit
+        rules are about to read, before they read it (tight_stop.py).
 
         Returns {'reason', 'price' (the exit's trigger level), 'reached'
         (target just reached), 'close', 'low', 'high' (of the bars seen),
@@ -1717,6 +1724,8 @@ class StockAppBackend:
             out.update(close=c, in_session=True)
             position['last_price'] = c
             position['last_price_at'] = when.isoformat()
+            if on_bar:
+                on_bar((o, h, l, c), when, in_session)
             reason, level, reached = strategy.update_exit_bar(position, (o, h, l, c), cost, when)
             out['reached'] = out['reached'] or reached
             if reason:
