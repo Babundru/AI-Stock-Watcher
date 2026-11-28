@@ -99,6 +99,21 @@ class RetryTests(unittest.TestCase):
         weekly_review.clear_failures()
         self.assertTrue(weekly_review.due(SAT + datetime.timedelta(minutes=1)))
 
+    def test_sunday_evening_new_york_is_the_same_weekend(self):
+        # Sunday 20:00 in New York (EST, UTC-5) is Monday 01:00 UTC - the
+        # next ISO week in UTC, but still the same weekend for is_weekend().
+        sunday_evening = datetime.datetime(2026, 11, 23, 1, 0, tzinfo=UTC)
+        when = SAT
+        for n in range(1, weekly_review.MAX_ATTEMPTS + 1):
+            weekly_review.record_failure(when)
+            when += weekly_review.RETRY_AFTER
+        self.assertFalse(weekly_review.due(sunday_evening))
+        # A single failure on Sunday afternoon still spaces out the next try.
+        weekly_review.clear_failures()
+        weekly_review.record_failure(sunday_evening - datetime.timedelta(hours=1))
+        self.assertFalse(weekly_review.due(sunday_evening))
+        self.assertEqual(weekly_review.record_failure(sunday_evening), 2)
+
     def test_an_unreadable_failure_file_does_not_block_reviews(self):
         with open(os.path.join(weekly_review.REVIEW_DIR, weekly_review.FAILURE_FILE), 'w') as f:
             f.write('not json')
