@@ -264,6 +264,27 @@ class FeedFallbackTest(unittest.TestCase):
         self.collector._fetch_from_rss(self.URL, "Example", scrape=False)
         self.assertEqual(len(session.calls), 1)
 
+    def test_an_empty_feed_that_starts_failing_says_its_first_error(self):
+        empty = (b'<?xml version="1.0"?><rss version="2.0"><channel><title>t</title>'
+                 b'</channel></rss>')
+        session = _FeedSession(browser=(200, empty), plain=(200, empty))
+        self.collector.session = session
+        with mock.patch('builtins.print') as printed:
+            for _ in range(3):
+                self.collector._fetch_from_rss(self.URL, "Example", scrape=False)
+            self.assertEqual(printed.call_count, 0)
+            session.browser = session.plain = (503, b"")
+            for _ in range(3):
+                self.collector._fetch_from_rss(self.URL, "Example", scrape=False)
+            self.assertEqual(printed.call_count, 1)
+            self.assertIn("HTTP 503", printed.call_args.args[0])
+            # Answering (even empty) ends the run: the next error is said again.
+            session.browser = session.plain = (200, empty)
+            self.collector._fetch_from_rss(self.URL, "Example", scrape=False)
+            session.browser = session.plain = (500, b"")
+            self.collector._fetch_from_rss(self.URL, "Example", scrape=False)
+            self.assertEqual(printed.call_count, 2)
+
     def test_page_that_is_not_a_feed_is_retried_and_counted(self):
         self.collector.session = _FeedSession(browser=(200, b"<html><p>blocked</p>"),
                                               plain=(200, b"<html><p>blocked</p>"),
