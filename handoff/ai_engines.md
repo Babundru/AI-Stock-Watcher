@@ -218,8 +218,8 @@ engine failure (see above).
 `CLOUD_AI_MODEL` may be a comma-separated list, most preferred first
 (`config.cloud_models()` parses it; the dashboard edits it one per line).
 `CloudAnalyzer` builds one provider per model - same `CLOUD_AI_PROVIDER`,
-key and base URL - and `_ask()` sends each request (the article screen and
-the trade check alike) down the list until one returns parseable JSON. A
+key and base URL - and `_ask_models()` sends each article's full prompt
+down the list until one returns parseable JSON. A
 model whose call fails outright is retried once (`MODEL_ATTEMPTS` = 2)
 before the request moves to the next model - hosted APIs fail transiently,
 and a retry is cheaper than sending the whole scan to a pricier fallback.
@@ -230,6 +230,25 @@ model, so one passing error doesn't cost a fallback's tokens for the next
 5 minutes. `AnalysisUnavailable` is raised only when every model has
 failed. Mind the price of what you list second: it runs whenever the
 first model fails twice in a row.
+
+### Headline triage (`CLOUD_HEADLINE_TRIAGE`, on; Dec 2026)
+
+Before the full prompt (~2,000-2,800 tokens), `CloudAnalyzer._triage` asks
+the first model of the list a short question - `llm_prompts.
+build_triage_prompt`: the headline and up to 400 characters of the feed's
+summary, never the scraped page, ~500 tokens - whether the item could be a
+stock-moving event. Only `{"relevant": false}` stops the article (logged as
+"Headline triage: ... skipped", counted as skipped like any irrelevant
+article); a yes, an unparsable reply or a failed call all go on to the full
+prompt, so an outage costs nothing extra but one call. One call, not
+retried, no fallback models, inside the same `ARTICLE_DEADLINE`. Reddit
+posts skip it (their titles say little). Why: 98% of the articles the full
+prompt read up to Dec 2026 came back "not relevant".
+
+An analysis that came through the triage carries `prompt_version`
+`"p2+t1"` (`PROMPT_VERSION` + `TRIAGE_VERSION`), so `paper_report`'s
+by-prompt split shows whether the triage passes over stories that used to
+trade. Bump `TRIAGE_VERSION` with any change to `TRIAGE_INSTRUCTIONS`.
 
 ### Routera specifics - **read this before changing the model**
 

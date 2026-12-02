@@ -20,7 +20,15 @@ come from" are the two halves of the same discovery pipeline).
    - `PRESS_RELEASE_FEEDS` (`SCAN_PRESS_RELEASES`, on) - PR Newswire,
      GlobeNewswire, Business Wire: the companies' own announcements, ahead
      of the reporting. The law firms' class-action solicitations that fill
-     these wires are dropped by `is_noise_headline`.
+     these wires are dropped by `is_noise_headline`. With
+     `WIRE_LISTED_ONLY` (on, Dec 2026), `is_unlisted_wire_item` also drops,
+     before any scrape or AI call, a wire item that names no stock listing
+     ("(NYSE: V)" in the headline or summary, or a GlobeNewswire stock tag)
+     and every non-English copy (the language is in Business Wire's and
+     GlobeNewswire's links: Business Wire sends each release in up to ten).
+     PR Newswire's main feed is mostly private companies' launches, awards
+     and surveys - 38% of what the VM analysed - and its per-topic feeds
+     return the same general list for several topics, so they are no help.
    - SEC 8-K filings (`edgar.py`) - only when `SEC_USER_AGENT` is set (SEC
      403s requests without a contact in the User-Agent). Routine items
      (vote results, bylaws, exhibit-only) are dropped by item number before

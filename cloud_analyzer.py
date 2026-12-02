@@ -1,7 +1,9 @@
 import config
 import cloud_providers
 from cloud_providers import PROVIDERS
-from llm_prompts import PROMPT_VERSION, AnalysisUnavailable, build_market_prompt, parse_json_response
+from llm_prompts import (PROMPT_VERSION, TRIAGE_VERSION, AnalysisUnavailable, build_market_prompt,
+                         build_triage_prompt, parse_json_response)
+from reddit_source import is_reddit_article
 
 # Ollama gets a JSON-mode flag to force this; hosted chat APIs don't have an
 # equivalent, so the constraint is stated in a system prompt instead.
@@ -36,7 +38,9 @@ class CloudAnalyzer:
     cloud_providers.py to add one beyond Anthropic/OpenAI.
 
     CLOUD_AI_MODEL may list several models, most preferred first: each
-    request goes to the first one that gives a usable reply (see _ask).
+    request goes to the first one that gives a usable reply (see
+    _ask_models). On by default, a short headline triage on the first
+    model comes before that (see _triage).
     """
 
     def __init__(self, ai_log_callback=None):
@@ -76,7 +80,7 @@ class CloudAnalyzer:
     def _log(self, msg):
         (self.ai_log_callback or print)(msg)
 
-    def _ask(self, prompt):
+    def _ask_models(self, prompt):
         """(model, parsed JSON reply) from the first model, in priority
         order, that gives one - or (None, None) if none did.
 
@@ -89,13 +93,10 @@ class CloudAnalyzer:
         that wasn't JSON - is already paid for, so it is not repeated;
         that model just yields this one request to the next.
 
-        All of it within ARTICLE_DEADLINE: once that has run out no further
-        call is made, and the article fails like any other.
+        All of it within ARTICLE_DEADLINE, which analyze_article sets: once
+        that has run out no further call is made, and the article fails
+        like any other.
         """
-        with cloud_providers.budget(ARTICLE_DEADLINE):
-            return self._ask_models(prompt)
-
-    def _ask_models(self, prompt):
         for i, (model, provider) in enumerate(self.providers):
             if self._out_of_time():
                 return None, None
@@ -137,7 +138,11 @@ class CloudAnalyzer:
         if not prompt:
             return None
 
-        model, data = self._ask(prompt)
+        with cloud_providers.budget(ARTICLE_DEADLINE):
+            triaged = self._uses_triage(article)
+            if triaged and self._triage(article, portfolio_tickers) is False:
+                return None
+            model, data = self._ask_models(prompt)
         if not data:
             tried = f" (tried {len(self.providers)} models)" if len(self.providers) > 1 else ""
             raise AnalysisUnavailable(f"no usable reply from cloud AI{tried}")
@@ -148,5 +153,30 @@ class CloudAnalyzer:
         # prompt - recorded on the trade, so results from different models
         # aren't pooled.
         data['model'] = model
-        data['prompt_version'] = PROMPT_VERSION
+        data['prompt_version'] = f"{PROMPT_VERSION}+{TRIAGE_VERSION}" if triaged else PROMPT_VERSION
         return data
+
+    @staticmethod
+    def _uses_triage(article):
+        """Whether `article` gets the headline triage first. Not a Reddit
+        post: its title is often a question or a joke, and what the post
+        is worth is in its text and comments."""
+        return bool(getattr(config, 'CLOUD_HEADLINE_TRIAGE', True)) and not is_reddit_article(article)
+
+    def _triage(self, article, portfolio_tickers):
+        """The first model's answer to the headline triage: False for a
+        clear "not worth analysing", True for "worth it", None when there was
+        no usable answer - which, like True, sends the article on to the full
+        prompt. One call, on the first model only, not retried: a failed
+        triage costs nothing but the full analysis the article would have
+        had anyway."""
+        prompt = build_triage_prompt(article, portfolio_tickers)
+        if not prompt or not self.providers or self._out_of_time():
+            return None
+        model, provider = self.providers[0]
+        data = parse_json_response(provider.complete(prompt, system=JSON_ONLY_SYSTEM_PROMPT))
+        verdict = data.get('relevant') if isinstance(data, dict) else None
+        if verdict is False:
+            self._log("   ⊘ Headline triage: not a stock-moving event - skipped")
+            return False
+        return True if verdict is True else None

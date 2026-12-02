@@ -180,6 +180,63 @@ def is_noise_headline(title, url=None):
             or '/transcripts/' in (url or '').lower())
 
 
+# Press-release wires carry every company's releases, listed or not. Of the
+# 224 articles the VM analysed in 94 minutes on 2 Dec 2026, PR Newswire alone
+# was 86, and its feed was product launches, awards, surveys and charity
+# grants from private companies - each one an AI call to be told "not
+# relevant". (Its per-topic feeds are no help: several of them return the
+# same general list.) A release that can move a stock names the stock: the
+# company's listing is in the opening line, "(NYSE: V)", "(Nasdaq: CBRL)" -
+# or, on GlobeNewswire, in a stock tag on the feed item.
+WIRE_HOSTS = ('prnewswire.com', 'globenewswire.com', 'businesswire.com')
+
+_LISTING = re.compile(
+    r'\b(?:NYSE(?:\s+(?:American|Arca|MKT))?|NASDAQ(?:\s*(?:GS|GM|CM|Stockholm|Copenhagen|Helsinki'
+    r'|Riga|Tallinn|Vilnius|Iceland|First\s+North))?|AMEX|TSX(?:-?V)?|CSE|NEO|CBOE|OTC(?:QX|QB|\s*Pink)?'
+    r'|LSE|AIM|ASX|Euronext(?:\s+(?:Paris|Amsterdam|Brussels|Lisbon|Dublin|Oslo|Milan|Growth))?'
+    r'|Xetra|FWB|Frankfurt|SIX|Oslo(?:\s+B\S+)?|TASE|HKEX|SEHK|SGX|JSE|NZX|BME)'
+    r'\s*:\s*[A-Z0-9][A-Z0-9.\-]{0,9}\b',
+    re.I)
+
+# Business Wire and GlobeNewswire put each translation of a release in the
+# feed as an item of its own, its language in the link (/en/, /de/, /zh-CN/):
+# Visa's BioCatch deal came through in seven languages, seven AI calls. The
+# English copy is in the same feed.
+_WIRE_LANGUAGE = re.compile(r'[a-z]{2}(?:-[a-z]{2,4})?', re.I)
+
+
+def _is_wire(url):
+    host = _host(url)
+    return any(host == w or host.endswith('.' + w) for w in WIRE_HOSTS)
+
+
+def _wire_language(url):
+    """The language code in a Business Wire / GlobeNewswire link, or None.
+    Business Wire: /news/home/<id>/<lang>/...; GlobeNewswire:
+    /news-release/<y>/<m>/<d>/<id>/<n>/<lang>/..."""
+    path = urlparse(url or '').path
+    for part in path.split('/'):
+        if _WIRE_LANGUAGE.fullmatch(part):
+            return part.lower()
+    return None
+
+
+def is_unlisted_wire_item(url, title, summary, tags=()):
+    """Whether a press-release wire item should be passed over before it is
+    scraped or analysed: a translation of a release (its English copy comes
+    through too), or a release that names no stock listing. False for
+    anything not from a wire, and for every wire item when
+    config.WIRE_LISTED_ONLY is off."""
+    if not getattr(config, 'WIRE_LISTED_ONLY', True) or not _is_wire(url):
+        return False
+    language = _wire_language(url)
+    if language and language != 'en':
+        return True
+    if any('/stock' in (t.get('scheme') or '') for t in tags or ()):
+        return False
+    return not _LISTING.search(f"{title or ''} {summary or ''}")
+
+
 # Longest article text kept. The prompt reads the first 5000 characters
 # (llm_prompts._article_text) and the keyword engine 2500, so anything past
 # this was held in memory - several articles at once - for nothing.
@@ -1085,6 +1142,8 @@ class NewsCollector:
                     continue
                 title = edgar.headline(title, items)
             if not link or self._seen_article(link, title) or is_noise_headline(title, link):
+                continue
+            if is_unlisted_wire_item(link, title, summary, entry.get('tags')):
                 continue
 
             if match:
