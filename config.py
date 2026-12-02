@@ -78,6 +78,14 @@ MIN_DAILY_TURNOVER_USD = 1e6
 # NewsCollector.PRESS_RELEASE_FEEDS.
 SCAN_PRESS_RELEASES = True
 
+# Only press releases that name a stock listing ("(NYSE: V)", or a stock
+# tag on a GlobeNewswire item), and only their English copy, are analysed:
+# the wires are mostly private companies' product launches, awards and
+# surveys, and Business Wire sends each release once per language - every
+# one an AI call that ends "not relevant". See
+# news_collector.is_unlisted_wire_item. False analyses every wire item.
+WIRE_LISTED_ONLY = True
+
 # SEC 8-K filings (edgar.py) are polled only when this is set. SEC refuses
 # requests that don't say who is making them: the expected form is a name
 # and a contact address, "Stock Watcher you@example.com". Empty here because
@@ -136,6 +144,14 @@ CLOUD_AI_PROVIDER = "anthropic"
 # goes to the next one (see cloud_analyzer.py). All of them are called
 # through CLOUD_AI_PROVIDER with the same key. Read it via cloud_models().
 CLOUD_AI_MODEL = "claude-opus-5"
+
+# Before the full analysis, the cloud engine asks the first model a short
+# question about the headline (and the feed's one-line summary): could this
+# be a stock-moving company event? Only a "yes" - or no usable answer -
+# goes on to the full prompt, which is ~10x the tokens and mostly answered
+# "not relevant" (98% of the articles analysed up to Dec 2026). The question
+# leans to "yes" when in doubt. See cloud_analyzer.CloudAnalyzer._triage.
+CLOUD_HEADLINE_TRIAGE = True
 
 # API key for the selected provider. Never put a real key here - this file
 # is committed. Set it in data/settings.json (gitignored) via Settings.
@@ -681,6 +697,8 @@ def _MODELS(value):
 USER_SETTINGS = {
     "SCAN_EUROPE": _BOOL,
     "SCAN_PRESS_RELEASES": _BOOL,
+    "WIRE_LISTED_ONLY": _BOOL,
+    "CLOUD_HEADLINE_TRIAGE": _BOOL,
     "ALLOWED_MARKETS": _STR,
     "TRADE_OTHER_EXCHANGES": _BOOL,
     "MIN_MARKET_CAP_USD": _FLOAT,
