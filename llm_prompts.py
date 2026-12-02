@@ -244,6 +244,53 @@ Now respond with the JSON object only.
 """
 
 
+# The cloud engine's first, cheap question about an article (see
+# cloud_analyzer.CloudAnalyzer._triage): the headline and the feed's
+# one-line summary only, a ~10th of the full prompt's tokens. Only a clear
+# "no" stops the article; anything else goes on to build_market_prompt.
+# Its lists follow ANALYSIS_INSTRUCTIONS' relevant / irrelevant ones, and it
+# leans to "yes": a wrong "yes" costs one full call, a wrong "no" a trade.
+TRIAGE_INSTRUCTIONS = """You screen news items for a stock-trading app. Decide whether the item below COULD be news that moves a listed company's share price, so it is worth a full analysis.
+
+Answer true for: earnings, results or guidance; a merger, takeover, bid or deal talks (either side); a regulator's or court's decision; clinical trial data; a significant contract, order or partnership; a share sale or buyback; bankruptcy or restructuring; a CEO or board change; an analyst rating change; a lawsuit or investigation; a major product event; a major macro event (central bank decision, tariffs, sanctions). Companies anywhere in the world count.
+
+Answer false only when it clearly is none of these: a minor product or feature launch, an award, a survey or market-research report, an event, webinar or conference notice, charity or community news, personal finance or lifestyle advice, a market wrap or "stocks to watch" list, an opinion piece, routine filings (voting rights totals, share counts).
+
+When in doubt, answer true.
+
+Respond with JSON only: {"relevant": true} or {"relevant": false}
+"""
+
+# Appended to PROMPT_VERSION ("p2+t1") on an analysis that came through the
+# triage, which can only take articles away from the full prompt: kept apart
+# in the results, it shows whether the triage passes over stories that would
+# have traded. Bump it with any change to TRIAGE_INSTRUCTIONS.
+TRIAGE_VERSION = "t1"
+
+# Feed summary characters the triage reads after the headline.
+TRIAGE_SUMMARY_CHARS = 400
+
+
+def build_triage_prompt(article, portfolio_tickers=None):
+    """The triage question for `article`, or None when there is no headline
+    to ask it about. Reads the feed summary, never the scraped page."""
+    title = ' '.join((article.get('title') or '').split())
+    if not title:
+        return None
+    summary = ' '.join((article.get('description') or '').split())
+    if len(summary) > TRIAGE_SUMMARY_CHARS:
+        summary = summary[:TRIAGE_SUMMARY_CHARS].rsplit(' ', 1)[0] + " ..."
+    portfolio = ""
+    if portfolio_tickers:
+        portfolio = (f"\nThe user holds {', '.join(portfolio_tickers)}: "
+                     f"answer true for anything about these companies.")
+    return f"""{TRIAGE_INSTRUCTIONS}{portfolio}
+--- ITEM ---
+Headline: {title}
+Summary: {summary or '(none)'}
+"""
+
+
 def parse_json_response(text_response):
     """Parse JSON from an LLM response, tolerating a ```json code fence or
     stray prose around the object.
