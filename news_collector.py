@@ -284,6 +284,29 @@ class ConsentWall(Exception):
 # article it made every Yahoo story look irrelevant.
 _CONSENT_HOST_PREFIXES = ('consent.', 'guce.')
 
+# Hosts whose article pages are not fetched: the story is judged on the
+# feed's headline and summary. Investing.com's pages 403 the VM (each try
+# only counted towards a block), and a Google News link is a redirect page
+# with no article text on it.
+NO_SCRAPE_HOSTS = ('investing.com', 'news.google.com')
+
+
+def _no_scrape(url):
+    host = _host(url)
+    return any(host == h or host.endswith('.' + h) for h in NO_SCRAPE_HOSTS)
+
+
+# Google News titles end in " - <publisher>": cut, so the same story from
+# another feed is recognised as one (title_key), and the model reads the
+# headline the publisher wrote.
+_GOOGLE_NEWS_PUBLISHER = re.compile(r'\s+-\s+[^-]{2,60}$')
+
+
+def _clean_title(title, url):
+    if _host(url) == 'news.google.com':
+        return _GOOGLE_NEWS_PUBLISHER.sub('', title)
+    return title
+
 
 def _is_consent_wall(url):
     host = (urlparse(url or '').hostname or '').lower()
@@ -408,14 +431,37 @@ class NewsCollector:
     # Yahoo Finance's US feed (finance.yahoo.com/news/rssindex) has returned
     # 404 since 2026-10-06, and no other US Yahoo feed URL answers; Seeking
     # Alpha's market news desk replaces it - short factual items, usually
-    # within minutes. Investing.com was dropped at the same time: its pages
-    # 403 the scraper, so every story was judged on the headline alone, and
-    # those headlines are mostly "why X stock is surging today" - the move
-    # already done.
+    # within minutes.
+    #
+    # Investing.com was dropped with it (Oct 2026: its pages 403 the scraper,
+    # and many headlines report a move already made) and is back since
+    # strategy v11. The VM's ledger showed it was where the profit came from:
+    # its 25 trades averaged +4.7% (+$131), and it carried the four biggest
+    # winners - BMBL, LFCR, AT.L and GMAB.CO, takeover scoops ("in advanced
+    # talks, source says") and trial results it relays from Reuters within
+    # minutes. The sources that replaced it (8-Ks, press-release wires) only
+    # report a deal once it is official, after the jump; their 37 trades
+    # averaged about -1.5%. Its stories are judged on headline and feed
+    # summary (NO_SCRAPE_HOSTS); 'reported' still refuses one whose headline
+    # gives the move's size.
     US_RSS_FEEDS = [
         ('https://www.cnbc.com/id/100003114/device/rss/rss.html', 'CNBC Top News'),
         ('https://feeds.content.dowjones.io/public/rss/mw_topstories', 'MarketWatch'),
         ('https://seekingalpha.com/market_currents.xml', 'Seeking Alpha Market News'),
+        ('https://www.investing.com/rss/news.rss', 'Investing.com'),
+    ]
+
+    # Takeover scoops (config.SCAN_TAKEOVER_SCOOPS): deal talks reported
+    # before any announcement - "in talks to acquire", "explores a sale" -
+    # which is where a takeover target's jump starts. Google News's search
+    # feed gathers them from Reuters, Bloomberg, the WSJ and the FT, whose
+    # own feeds are gone or paywalled; it carries a handful a day, so it
+    # costs few AI calls. Its links are Google redirects (NO_SCRAPE_HOSTS).
+    TAKEOVER_SCOOP_FEEDS = [
+        ('https://news.google.com/rss/search?q=%22in+talks+to+acquire%22+OR+%22in+talks+to+buy%22'
+         '+OR+%22takeover+approach%22+OR+%22takeover+bid%22+OR+%22buyout+talks%22'
+         '+OR+%22exploring+a+sale%22+OR+%22explores+sale%22+OR+%22take+private%22+when:1d'
+         '&hl=en-US&gl=US&ceid=US:en', 'Takeover scoops (Google News)'),
     ]
 
     # Primary sources (config.SCAN_PRESS_RELEASES): the companies' own
@@ -466,6 +512,8 @@ class NewsCollector:
         """The built-in feeds to poll this cycle. Read live from config, so
         turning Europe off in settings takes effect on the next scan."""
         feeds = list(self.US_RSS_FEEDS)
+        if getattr(config, 'SCAN_TAKEOVER_SCOOPS', True):
+            feeds += self.TAKEOVER_SCOOP_FEEDS
         if getattr(config, 'SCAN_PRESS_RELEASES', True):
             feeds += self.PRESS_RELEASE_FEEDS
             if getattr(config, 'SEC_USER_AGENT', ''):
@@ -700,7 +748,8 @@ class NewsCollector:
 
     def _scrape_many(self, articles):
         """Scrape full content for a batch of articles concurrently, in place."""
-        targets = [a for a in articles if a.get('url') and not a.get('content')]
+        targets = [a for a in articles
+                   if a.get('url') and not a.get('content') and not _no_scrape(a['url'])]
         if not targets:
             return
         with ThreadPoolExecutor(max_workers=min(len(targets), MAX_SCRAPE_WORKERS)) as pool:
@@ -1132,7 +1181,7 @@ class NewsCollector:
                 continue
 
             link = clean_url(entry.get('link'))
-            title = ' '.join((entry.get('title') or '').split())
+            title = _clean_title(' '.join((entry.get('title') or '').split()), link)
             summary = _strip_html(entry.get('summary', ''))
             if edgar.is_edgar_url(link):
                 # Routine filings are dropped by their item numbers before

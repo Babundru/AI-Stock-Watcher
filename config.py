@@ -78,6 +78,12 @@ MIN_DAILY_TURNOVER_USD = 1e6
 # NewsCollector.PRESS_RELEASE_FEEDS.
 SCAN_PRESS_RELEASES = True
 
+# Takeover scoops - deal talks reported before any announcement, gathered
+# from Google News's search feed (NewsCollector.TAKEOVER_SCOOP_FEEDS).
+# Takeover targets were where the profit came from (Oct 2026 review: +12.1%
+# a trade), and the wires and 8-Ks only report a deal once the jump is done.
+SCAN_TAKEOVER_SCOOPS = True
+
 # Only press releases that name a stock listing ("(NYSE: V)", or a stock
 # tag on a GlobeNewswire item), and only their English copy, are analysed:
 # the wires are mostly private companies' product launches, awards and
@@ -152,6 +158,14 @@ CLOUD_AI_MODEL = "claude-opus-5"
 # "not relevant" (98% of the articles analysed up to Dec 2026). The question
 # leans to "yes" when in doubt. See cloud_analyzer.CloudAnalyzer._triage.
 CLOUD_HEADLINE_TRIAGE = True
+
+# Share of the articles the headline triage turns away that get the full
+# analysis anyway, as a check on it: each one is recorded in
+# data/triage_skips.json with what the full analysis said (and an audited
+# article that is news is acted on like any other, its prompt_version ending
+# "a"). paper_report.py shows how many of the audited ones the triage was
+# wrong about. 0 turns the check off.
+CLOUD_TRIAGE_AUDIT_PCT = 0.05
 
 # API key for the selected provider. Never put a real key here - this file
 # is committed. Set it in data/settings.json (gitignored) via Settings.
@@ -699,6 +713,8 @@ USER_SETTINGS = {
     "SCAN_PRESS_RELEASES": _BOOL,
     "WIRE_LISTED_ONLY": _BOOL,
     "CLOUD_HEADLINE_TRIAGE": _BOOL,
+    "CLOUD_TRIAGE_AUDIT_PCT": _FLOAT,
+    "SCAN_TAKEOVER_SCOOPS": _BOOL,
     "ALLOWED_MARKETS": _STR,
     "TRADE_OTHER_EXCHANGES": _BOOL,
     "MIN_MARKET_CAP_USD": _FLOAT,

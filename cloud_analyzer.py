@@ -1,5 +1,8 @@
+import random
+
 import config
 import cloud_providers
+import triage_log
 from cloud_providers import PROVIDERS
 from llm_prompts import (PROMPT_VERSION, TRIAGE_VERSION, AnalysisUnavailable, build_market_prompt,
                          build_triage_prompt, parse_json_response)
@@ -47,6 +50,10 @@ class CloudAnalyzer:
         self.ai_log_callback = ai_log_callback
         # (model, provider) pairs, most preferred first.
         self.providers = []
+        # Called with (article, audit) for every article the headline
+        # triage turns away - audit None, or what the full analysis said
+        # (see _triaged_out). Set by the backend.
+        self.on_triaged_out = None
 
         # Read at construction (not import) so a settings change followed
         # by StockAppBackend.apply_settings() builds a fresh, current client.
@@ -138,23 +145,51 @@ class CloudAnalyzer:
         if not prompt:
             return None
 
+        audited = False
         with cloud_providers.budget(ARTICLE_DEADLINE):
             triaged = self._uses_triage(article)
             if triaged and self._triage(article, portfolio_tickers) is False:
-                return None
+                if not self._audit_this_one():
+                    self._triaged_out(article, None)
+                    return None
+                # A check on the triage (CLOUD_TRIAGE_AUDIT_PCT): this one
+                # gets the full analysis anyway, and what it says is recorded.
+                audited = True
+                self._log("   ↪ triage audit: analysing it in full anyway")
             model, data = self._ask_models(prompt)
         if not data:
             tried = f" (tried {len(self.providers)} models)" if len(self.providers) > 1 else ""
             raise AnalysisUnavailable(f"no usable reply from cloud AI{tried}")
+        if audited:
+            self._triaged_out(article, triage_log.audit_from(data))
         if not data.get('is_relevant', False):
             return None
 
         # Which model of the fallback list judged it, and against which
         # prompt - recorded on the trade, so results from different models
-        # aren't pooled.
+        # aren't pooled. An audited article (one the triage turned away)
+        # ends in "a".
         data['model'] = model
-        data['prompt_version'] = f"{PROMPT_VERSION}+{TRIAGE_VERSION}" if triaged else PROMPT_VERSION
+        version = PROMPT_VERSION
+        if triaged:
+            version = f"{PROMPT_VERSION}+{TRIAGE_VERSION}{'a' if audited else ''}"
+        data['prompt_version'] = version
         return data
+
+    @staticmethod
+    def _audit_this_one():
+        pct = float(getattr(config, 'CLOUD_TRIAGE_AUDIT_PCT', 0) or 0)
+        return pct > 0 and random.random() < pct
+
+    def _triaged_out(self, article, audit):
+        """Tell on_triaged_out (set by the backend, which records it in
+        triage_log) about an article the triage turned away."""
+        callback = getattr(self, 'on_triaged_out', None)
+        if callback:
+            try:
+                callback(article, audit)
+            except Exception as e:
+                self._log(f"   (triage record failed: {e})")
 
     @staticmethod
     def _uses_triage(article):

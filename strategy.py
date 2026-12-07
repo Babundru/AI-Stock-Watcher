@@ -107,7 +107,12 @@ import markets
 # (breakeven_gain) instead of PAPER_COST_PCT alone. Also: positions on
 # exchanges whose Yahoo minutes arrive late (London, Paris, Swiss) are now
 # priced at all - main._run_bars kept sliding past their bars.
-STRATEGY_VERSION = "v10"
+# v11 (Dec 2026, from the ledger on the VM): Investing.com is a news source
+# again and takeover scoops are polled (news_collector) - v9 and v10 lost
+# the source of every big winner. The entry and exit rules are v10's; the
+# version marks the change of news flow, so v11's trades aren't pooled with
+# v10's.
+STRATEGY_VERSION = "v11"
 LEGACY_STRATEGY = "v1"
 
 # Normal daily range assumed for a stock whose ATR couldn't be worked out.
