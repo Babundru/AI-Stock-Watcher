@@ -79,8 +79,7 @@
   /* Bottom tab bar (phones/tablets). */
   .sidebar {
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
-    background: rgba(15, 17, 21, .94);
-    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    background: #0F1115;   /* solid: a backdrop blur here re-renders on every animated frame */
     border-top: 1px solid var(--line);
     padding-bottom: var(--safe-b);
   }
@@ -110,8 +109,7 @@
     position: sticky; top: 0; z-index: 20; height: var(--top-h);
     display: flex; align-items: center; gap: 10px; padding: 0 16px;
     padding-top: env(safe-area-inset-top, 0px); height: calc(var(--top-h) + env(safe-area-inset-top, 0px));
-    background: rgba(11, 13, 16, .9);
-    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    background: var(--bg);   /* solid: a backdrop blur here re-renders on every animated frame */
     border-bottom: 1px solid transparent;
     transition: border-color .2s var(--ease);
   }
@@ -123,12 +121,19 @@
     border-radius: 999px; background: var(--surface-2); font-size: 12px; font-weight: 700; color: var(--text-2);
     white-space: nowrap;
   }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); flex: none; }
-  .dot.on { background: var(--up); animation: pulse 2s infinite; }
+  .dot { position: relative; width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); flex: none; }
+  .dot.on { background: var(--up); }
+  /* The "live" pulse: a ring that grows and fades. Animated with transform
+     and opacity only, so the GPU compositor moves it without repainting -
+     animating box-shadow repainted the dot (and the bar under it) on every
+     frame, forever. */
+  .dot.on::after {
+    content: ''; position: absolute; inset: 0; border-radius: 50%;
+    background: rgba(31, 192, 127, .5); animation: pulse 2s infinite;
+  }
   @keyframes pulse {
-    0% { box-shadow: 0 0 0 0 rgba(31, 192, 127, .5); }
-    70% { box-shadow: 0 0 0 7px rgba(31, 192, 127, 0); }
-    100% { box-shadow: 0 0 0 0 rgba(31, 192, 127, 0); }
+    0% { transform: scale(1); opacity: 1; }
+    70%, 100% { transform: scale(2.75); opacity: 0; }
   }
 
   main {
@@ -293,7 +298,9 @@
   .scan-timer svg { width: 14px; height: 14px; transform: rotate(-90deg); }
   .scan-timer circle { fill: none; stroke-width: 2.4; }
   .scan-timer .track { stroke: var(--surface-3); }
-  .scan-timer .left { stroke: var(--info); stroke-linecap: round; transition: stroke-dashoffset 1s linear; }
+  /* Steps once a second, no transition: a 1s transition restarted every
+     second never ends, and repaints the ring at the full frame rate. */
+  .scan-timer .left { stroke: var(--info); stroke-linecap: round; }
 
   /* ---- Rows (instrument-list style) ----------------------------------- */
   .avatar {
