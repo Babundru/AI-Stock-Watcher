@@ -15,6 +15,7 @@ Stocks Watcher application.
 | `alerts_history.json` | The last 50 alerts shown in the Alerts panel (dashboard and desktop GUI), so it survives a restart | No — runtime state |
 | `paper_trades.json` | Track record: entry/exit price and profit or loss of every alert | No — runtime state |
 | `shadow_trades.json` | Skipped trades: signals the entry rules turned down, followed as if traded, to judge each rule. Keeps the newest 1000 closed | No — runtime state |
+| `triage_skips.json` | Articles the cloud engine's headline triage turned away (newest 500), and for the share analysed in full anyway (`CLOUD_TRIAGE_AUDIT_PCT`) what that analysis said - `paper_report.py` shows how often the triage was wrong | No — runtime state |
 | `keywords.json` | Scoring keywords with weights (~200 by default) | Yes |
 | `news_sources.json` | Your custom news sources | Yes |
 

@@ -10,6 +10,7 @@ the watcher is running.
 """
 
 import sys
+import triage_log
 
 from config import PAPER_COST_PCT, PAPER_BENCHMARK, PAPER_BENCHMARK_EU
 from panel import Panel, agent_scores
@@ -26,6 +27,23 @@ MIN_MEANINGFUL_TRADES = 30
 
 def pct(value, places=2):
     return "n/a" if value is None else f"{value * 100:+.{places}f}%"
+
+
+def print_triage():
+    """The headline triage's record (triage_log): what it turned away, and
+    of the share analysed in full anyway, how many it shouldn't have."""
+    t = triage_log.summary()
+    if not t['skipped']:
+        return
+    print(f"
+  Headline triage - {t['skipped']} articles turned away (newest "
+          f"{triage_log.MAX_RECORDS} kept), {t['audited']} of them analysed in full as a check:")
+    if t['audited']:
+        print(f"    {t['relevant']} the full analysis called relevant, {t['missed']} at an "
+              f"impact that raises an alert ({t['missed'] / t['audited'] * 100:.0f}% of the "
+              f"audited) - stories the triage loses")
+        for title in t['missed_titles']:
+            print(f"      - {(title or '')[:90]}")
 
 
 def print_skipped():
@@ -199,6 +217,7 @@ def main():
     print_skipped()
     print_tight_stop(paper)
     print_panel(paper)
+    print_triage()
 
     if '--stops' not in args and '--stop' not in args:
         print("\n  (--trades for the full list, --stops for the stop-loss study)")

@@ -121,9 +121,14 @@ class DeadFeedTest(unittest.TestCase):
                 collector._note_feed(url, "Example", False)
             collector._note_feed(url, "Example", True)
 
-    def test_no_yahoo_or_investing_feeds(self):
+    def test_no_dead_yahoo_feeds(self):
         urls = [u for u, _ in NewsCollector.US_RSS_FEEDS + NewsCollector.EU_RSS_FEEDS]
-        self.assertFalse(any('rssindex' in u or 'investing.com' in u for u in urls))
+        self.assertFalse(any('rssindex' in u for u in urls))
+
+    def test_investing_is_polled_again(self):
+        # Strategy v11: the source of every big winner (Dec 2026 review).
+        urls = [u for u, _ in NewsCollector.US_RSS_FEEDS]
+        self.assertIn('https://www.investing.com/rss/news.rss', urls)
 
     def test_no_euronews_feed(self):
         # 406 on every scan from the VM since Nov 2026 (issue #8).

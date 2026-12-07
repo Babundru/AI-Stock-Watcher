@@ -250,6 +250,15 @@ An analysis that came through the triage carries `prompt_version`
 by-prompt split shows whether the triage passes over stories that used to
 trade. Bump `TRIAGE_VERSION` with any change to `TRIAGE_INSTRUCTIONS`.
 
+Every article the triage turns away is counted (`stats.json`
+`triaged_out`) and recorded in `data/triage_skips.json` (`triage_log.py`,
+newest 500). A share of them, `CLOUD_TRIAGE_AUDIT_PCT` (5%), gets the full
+analysis anyway: its record carries that verdict, and if it is news it is
+acted on like any other article, with `prompt_version` `"p2+t1a"`.
+`paper_report.py` ends with the count of audited articles the full analysis
+called relevant at an alerting impact - stories the triage loses. A few
+weeks of that says whether to keep it, loosen it or turn it off.
+
 ### Routera specifics - **read this before changing the model**
 
 Routera (`https://www.routera.one`) is a one-key-many-models router:

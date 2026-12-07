@@ -14,9 +14,22 @@ come from" are the two halves of the same discovery pipeline).
    then* scrapes full article text for those (scraping happens after the
    cap specifically so the app never pays for full-page fetches on articles
    that get discarded anyway). The feeds:
-   - `US_RSS_FEEDS` - CNBC, MarketWatch, Seeking Alpha market news. Yahoo
-     Finance (404 since 2026-10-06) and Investing.com (pages 403, headlines
-     mostly "why X is surging") were dropped in Oct 2026.
+   - `US_RSS_FEEDS` - CNBC, MarketWatch, Seeking Alpha market news,
+     Investing.com. Yahoo Finance (404 since 2026-10-06) was dropped in Oct
+     2026. Investing.com was dropped with it and restored in strategy v11
+     (Dec 2026): the VM's ledger showed its 25 trades averaging +4.7%, with
+     all four big winners (takeover scoops it relays from Reuters), while
+     the sources that replaced it averaged about -1.5%.
+   - `TAKEOVER_SCOOP_FEEDS` (`SCAN_TAKEOVER_SCOOPS`, on, Dec 2026) - a
+     Google News search feed for deal talks ("in talks to acquire",
+     "takeover approach", "exploring a sale", ...) from the last day: the
+     Reuters/Bloomberg/WSJ scoops that come before any announcement. A
+     handful of items a day. Its titles lose their " - <publisher>" suffix
+     (`_clean_title`), so the same story from another feed is one story.
+   - Investing.com and Google News links are never scraped
+     (`NO_SCRAPE_HOSTS`): Investing's pages 403 the VM and a Google News
+     link is a redirect page. Their stories are judged on headline and
+     feed summary.
    - `PRESS_RELEASE_FEEDS` (`SCAN_PRESS_RELEASES`, on) - PR Newswire,
      GlobeNewswire, Business Wire: the companies' own announcements, ahead
      of the reporting. The law firms' class-action solicitations that fill

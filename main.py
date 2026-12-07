@@ -24,6 +24,7 @@ import weekly_review
 import price_lookup
 import reddit_source
 import strategy
+import triage_log
 from strategy import LONG, SHORT
 import time
 import datetime
@@ -255,6 +256,7 @@ class StockAppBackend:
 
         if config.USE_CLOUD_AI:
             self.analyzer = CloudAnalyzer(ai_log_callback=self.log)
+            self.analyzer.on_triaged_out = self._on_triaged_out
         elif config.USE_LOCAL_LLM:
             self.analyzer = MarketAnalyzer(ai_log_callback=self.log)
         else:
@@ -315,7 +317,11 @@ class StockAppBackend:
     
     def _load_stats(self):
         """Load persisted scan/alert/skip counters from disk (survives a restart)."""
-        defaults = {'scanned': 0, 'alerts': 0, 'skipped': 0}
+        # triaged_out: articles the cloud engine's headline triage turned
+        # away; triage_audited: those of them analysed in full anyway, as a
+        # check (see triage_log).
+        defaults = {'scanned': 0, 'alerts': 0, 'skipped': 0,
+                    'triaged_out': 0, 'triage_audited': 0}
         if os.path.exists(self.stats_file):
             try:
                 with open(self.stats_file, 'r', encoding='utf-8') as f:
@@ -326,6 +332,20 @@ class StockAppBackend:
             except Exception as e:
                 self.log(f"Error loading stats: {e}")
         return defaults
+
+    def _on_triaged_out(self, article, audit):
+        """CloudAnalyzer.on_triaged_out: count and record an article the
+        headline triage turned away (triage_log), with the full analysis's
+        verdict when it was audited."""
+        self.stats['triaged_out'] = self.stats.get('triaged_out', 0) + 1
+        if audit is not None:
+            self.stats['triage_audited'] = self.stats.get('triage_audited', 0) + 1
+            if triage_log.missed(audit):
+                self.log(f"   ⚠ triage audit: the triage turned away a "
+                         f"{audit.get('impact')} story on {audit.get('ticker') or '?'}")
+        if getattr(self, 'triage_log', None) is None:
+            self.triage_log = triage_log.TriageLog(log=self.log)
+        self.triage_log.record(now_local().isoformat(), article, audit)
 
     def _save_stats(self):
         """Persist scan/alert/skip counters to disk."""
