@@ -16,6 +16,7 @@ from broker import Broker
 from shadow_trades import ShadowBook
 from tight_stop import TightStopBook
 from source_manager import article_trust, OPINION
+import company_match
 import costs
 import fills
 import markets
@@ -994,6 +995,10 @@ class StockAppBackend:
         analysis['event_type'] = strategy.parse_event_type(analysis.get('event_type'))
         signal = self._signal_info(analysis, article)
 
+        # What a queued entry is put through this again with.
+        args = (ticker, company, direction, impact, prediction, expected_pct, confidence,
+                analysis, article, url, title)
+
         def no(reason):
             decision['reason'] = reason
             return decision
@@ -1040,11 +1045,17 @@ class StockAppBackend:
                   f"regular session")
         if session is False and queued:
             return no(closed)
+        # A short refused for its impact still goes through the price checks
+        # (and waits for its entry time) like one that may open, so it can be
+        # followed as a skipped trade from the price it would have got.
+        weak_short = None
         if direction == SHORT:
             if not config.ALLOW_SHORTS and not config.NOTIFY_SHORTS:
                 return no("short selling is off in settings")
             if config.impact_rank(impact) < config.impact_rank(config.SHORT_MIN_IMPACT):
-                return no(f"shorts need {config.SHORT_MIN_IMPACT} impact")
+                weak_short = f"shorts need {config.SHORT_MIN_IMPACT} impact"
+                if not config.ALLOW_SHORTS or not self.shadows:
+                    return no(weak_short)
         if self.watch_mgr.has_open_watch(ticker):
             return no(f"already holding a position in {ticker}")
         tracked = direction == LONG or config.ALLOW_SHORTS
@@ -1060,9 +1071,8 @@ class StockAppBackend:
             if ready is False:
                 return no(closed)
             if ready is not None:
-                return no(self._queue_entry(ready, decision, (
-                    ticker, company, direction, impact, prediction, expected_pct, confidence,
-                    analysis, article, url, title)))
+                reason = self._queue_entry(ready, decision, args, follow_only=bool(weak_short))
+                return no(weak_short or reason)
 
         self.status(f"Checking price action: {ticker}")
         # The index this listing is judged against - SPY for a US symbol,
@@ -1086,7 +1096,9 @@ class StockAppBackend:
                                or strategy.market_open(ticker, _parse_time(
                                    article.get('published_ts'), None)) is False))
         decision['_plan'] = plan
-        # A merger-arbitrage plan sets its own horizon (strategy._merger_arb).
+        # A merger-arbitrage plan sets its own horizon (strategy._merger_arb),
+        # and so does an intraday story traded over DAYS. Everything below -
+        # the watch, its time exit, the ledger - goes by this one.
         horizon = plan.get('horizon') or horizon
         # What the trade would really have opened at - the ask for a long,
         # the bid for a short - worked out from the context's last trade,
@@ -1094,6 +1106,18 @@ class StockAppBackend:
         # watch checks price from (fills.py). Wanted for a skipped trade too,
         # so its record pays the same spread a real one would.
         fill = self._entry_fill(ticker, direction, context, article) if tracked or plan['ok'] else None
+        # No trade since the story, but only as far as a delayed feed can
+        # tell yet (fills.retry_entry_at): judged again once it can - unless
+        # the market will have shut by then.
+        if (plan['ok'] and tracked and fill and fill['problem'] and fill['retry_at']
+                and strategy.market_open(ticker, fill['retry_at'])):
+            reason = self._queue_entry(
+                fill['retry_at'], decision, args, follow_only=bool(weak_short),
+                why=f"{ticker}'s prices arrive {fill['delay_min']:.0f} min late and don't show a "
+                    f"trade since the story yet")
+            # The agent panel votes when it is judged, not on this price too.
+            decision.pop('_context')
+            return no(weak_short or reason)
         if not plan['ok']:
             if tracked:
                 self._follow_skipped(ticker, company, direction, impact, horizon, confidence,
@@ -1123,6 +1147,27 @@ class StockAppBackend:
                                      trust, title, url, context,
                                      dict(plan, rule='illiquid', reason=thin), fill, signal)
             return no(thin)
+        # The other refusals that need the quote or come last, so that each
+        # rule above keeps refusing the same signals it always has: a ticker
+        # that is another company's, a short on a cheap stock, a long on one
+        # too calm or too erratic.
+        late = (self._wrong_company(company, ticker, fill)
+                or strategy.short_price_problem(direction, self._price_usd(fill))
+                or strategy.volatility_problem(direction, plan))
+        if late:
+            rule, reason = late
+            if tracked:
+                self._follow_skipped(ticker, company, direction, impact, horizon, confidence,
+                                     trust, title, url, context,
+                                     dict(plan, rule=rule, reason=reason), fill, signal)
+            return no(reason)
+        # Last, so that its record holds only the shorts that nothing but
+        # their impact kept from opening.
+        if weak_short:
+            plan = decision['_plan'] = dict(plan, ok=False, rule='short_impact', reason=weak_short)
+            self._follow_skipped(ticker, company, direction, impact, horizon, confidence,
+                                 trust, title, url, context, plan, fill, signal)
+            return no(weak_short)
         entry = fill['price']
         benchmark_entry = context.get('market_price')
 
@@ -1139,15 +1184,17 @@ class StockAppBackend:
 
         # How much to put in, from the paper account as it stands - and
         # whether its cash covers it at all (paper_account.position_size).
-        # A signal the cash can't cover is followed as a skipped trade, like
-        # one the price rules refused, so the cost of the limit shows up.
+        # A signal the account can't take - no cash, or too small an account
+        # for the fees or the stop - is followed as a skipped trade, like one
+        # the price rules refused, so the cost of the limit shows up.
         extra_sizing = {}
         if self.paper:
             sizing = self.paper.size_new_trade(plan['stop_pct'], confidence, impact)
             if sizing['size'] is None:
                 self._follow_skipped(ticker, company, direction, impact, horizon, confidence,
                                      trust, title, url, context,
-                                     dict(plan, rule='cash', reason=sizing['reason']), fill, signal)
+                                     dict(plan, rule=sizing.get('rule', 'cash'),
+                                          reason=sizing['reason']), fill, signal)
                 return no(sizing['reason'])
             decision.update(position_usd=sizing['size'], risk_usd=sizing['risk_usd'],
                             account_usd=sizing['account'])
@@ -1194,20 +1241,36 @@ class StockAppBackend:
         decision.update(opened=True, watch=watch, expires_at=watch['expires_at'])
         return decision
 
-    def _queue_entry(self, ready, decision, args):
-        """Hold a signal until `ready` (strategy.entry_ready_at), when
-        _run_pending_entries puts it through _decide_trade again. `args` are
-        _decide_trade's. Returns the no-trade-yet reason for the alert."""
+    def _queue_entry(self, ready, decision, args, follow_only=False, why=None):
+        """Hold a signal until `ready` (strategy.entry_ready_at, or
+        fills.retry_entry_at with `why` it waits), when _run_pending_entries
+        puts it through _decide_trade again. `args` are _decide_trade's.
+        `follow_only` marks one that can only end as a skipped trade: it
+        gives its place up to a signal that can still open. Returns the
+        no-trade-yet reason for the alert."""
         ticker = args[0]
         local = ready.astimezone(markets.timezone(ticker))
         when = f"{local:%a %H:%M} {markets.tz_label(ticker)}"
-        if any(p['ticker'] == ticker for p in self._pending_entries):
+        waiting = self._pending_entries
+        same = [p for p in waiting if p['ticker'] == ticker]
+        if any(follow_only or not p.get('follow_only') for p in same):
             return f"an entry in {ticker} is already waiting for {when}"
+        if not follow_only:
+            yields = same
+            if not yields and len(waiting) >= MAX_PENDING_ENTRIES:
+                yields = [p for p in waiting if p.get('follow_only')][-1:]
+            self._pending_entries = [p for p in waiting if p not in yields]
         if len(self._pending_entries) >= MAX_PENDING_ENTRIES:
             return f"{MAX_PENDING_ENTRIES} entries are already waiting for their session"
-        self._pending_entries.append({'ticker': ticker, 'ready_at': ready, 'args': args})
+        self._pending_entries.append({'ticker': ticker, 'ready_at': ready, 'args': args,
+                                      'follow_only': follow_only})
         self._pending_entries.sort(key=lambda p: p['ready_at'])
+        if follow_only:
+            return f"followed as a skipped trade from {when}"
         decision['pending_until'] = ready.isoformat()
+        if why:
+            return (f"{why} - the entry waits until {when}; a BUY/SHORT alert follows then if the "
+                    f"price still allows it")
         return (f"entry waits until {when}, {config.ENTRY_DELAY_AFTER_OPEN_MIN} min into the "
                 f"session - a BUY/SHORT alert follows then if the price still allows it")
 
@@ -1342,10 +1405,37 @@ class StockAppBackend:
         fill['problem'] = fills.entry_problem(
             fill, context.get('price_time'), quote.get('delay_min'),
             article.get('published_ts'))
-        # For the liquidity floors (_universe_problem), from the same quote.
+        fill['delay_min'] = quote.get('delay_min') or 0
+        fill['retry_at'] = fills.retry_entry_at(context.get('price_time'), quote.get('delay_min'),
+                                                article.get('published_ts'))
+        # Who the ticker is (_wrong_company), from the same quote.
+        fill['names'], fill['about'] = quote.get('names'), quote.get('about')
+        # For the liquidity floors (_universe_problem).
         fill['market_cap'] = quote.get('market_cap')
         fill['currency'] = quote.get('currency')
         return fill
+
+    def _wrong_company(self, company, ticker, fill):
+        """('wrong_company', reason) when Yahoo's name for the ticker is
+        clearly another company than the story's (company_match.py), else
+        None. Without Yahoo's description of the company only a warning: that
+        is what connects a brand or a former name to it (Raytheon to RTX)."""
+        actual = company_match.mismatch(company, ticker, fill.get('names'), fill.get('about'))
+        if not actual:
+            return None
+        if not fill.get('about'):
+            self.log(f"   ⚠️ {ticker} is {actual} - maybe not {company}; Yahoo has no description "
+                     f"to tell by, so it isn't refused")
+            return None
+        return 'wrong_company', f"{ticker} is {actual}, not {company}"
+
+    @staticmethod
+    def _price_usd(fill):
+        """The stock's price in rough dollars, or None when its currency
+        isn't known."""
+        if not fill.get('currency'):
+            return None
+        return costs.approx_usd(fill['last'], fill['currency'])
 
     @staticmethod
     def _universe_problem(context, fill):

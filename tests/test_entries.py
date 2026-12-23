@@ -278,7 +278,7 @@ class QueuedEntryTests(unittest.TestCase):
                                 PAPER_FEE_PER_ORDER=0.0, PAPER_FX_FEE_PCT=0.0, PAPER_MAX_FEE_PCT=0.0,
                                 FIRST_DAY_STOP_MULT=1.0, ENTRY_DELAY_AFTER_OPEN_MIN=20,
                                 ENTRY_WAIT_FOR_SESSION=True, NOTIFY_SHORTS=True,
-                                QUEUED_SKIP_EVENT_TYPES="EARNINGS")
+                                QUEUED_SKIP_EVENT_TYPES="EARNINGS", ENTRY_MIN_ATR_PCT=0.0)
         p.start()
         self.addCleanup(p.stop)
         tmp = tempfile.TemporaryDirectory()

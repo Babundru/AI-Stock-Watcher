@@ -948,6 +948,11 @@
               </select>
               <div class="hint">Negative news about a stock you hold is always sent as a warning, whatever these say.</div>
             </div>
+            <div class="field">
+              <label for="st-short-price">Minimum share price for a short ($)</label>
+              <input id="st-short-price" type="number" min="0" max="1000" step="0.5" inputmode="decimal">
+              <div class="hint">Cheaper stocks spike hardest against a short. 0 turns it off.</div>
+            </div>
           </div>
         </div>
 
@@ -988,7 +993,12 @@
           <div class="field">
             <label for="st-fx-fee">Currency conversion %</label>
             <input id="st-fx-fee" type="number" min="0" max="5" step="0.01" inputmode="decimal" style="max-width:180px;">
-            <div class="hint">Charged on the way in and again on the way out on any stock not listed in the US. 0 if your account already holds the currency.</div>
+            <div class="hint">Charged on the way in and again on the way out on any stock priced in another currency than your account's. Dollar account: anything not listed in the US. 0 turns it off.</div>
+          </div>
+          <div class="field">
+            <label for="st-home-currency">Account currency</label>
+            <input id="st-home-currency" maxlength="3" placeholder="USD" autocomplete="off" autocapitalize="characters" spellcheck="false" style="max-width:180px;">
+            <div class="hint">The currency your account is held in (USD, EUR, GBP…). It only decides which stocks pay the conversion above; amounts are shown in dollars.</div>
           </div>
           <div class="field">
             <label for="st-budget">Paper account budget ($)</label>
@@ -996,9 +1006,19 @@
             <div class="hint">The cash the paper account starts with. Every position ties some of it up until it closes; a signal that arrives when too little is left is skipped. Past trades are re-sized from it too.</div>
           </div>
           <div class="field">
+            <label for="st-since">Account starts on</label>
+            <input id="st-since" placeholder="2026-12-23" autocomplete="off" spellcheck="false" style="max-width:220px;">
+            <div class="hint">Only trades opened from this date on count in the paper account, for starting over with a new budget (add a time as 2026-12-23T18:00 if it matters). Older trades stay in the record and the statistics. Empty counts every trade.</div>
+          </div>
+          <div class="field">
             <label for="st-risk">Risk per trade %</label>
             <input id="st-risk" type="number" min="0.1" max="5" step="0.1" inputmode="decimal" style="max-width:180px;">
             <div class="hint">How much of the account a trade may lose if its stop is hit. Positions are sized from it — smaller for jumpy stocks, whose stops are wider — and the phone alerts quote that size.</div>
+          </div>
+          <div class="field">
+            <label for="st-max-risk">Maximum risk for a small account %</label>
+            <input id="st-max-risk" type="number" min="0" max="25" step="0.5" inputmode="decimal" style="max-width:180px;">
+            <div class="hint">When a position sized by the risk above would be too small for the broker's fees, it is raised to the smallest size worth the fees, as long as its loss at the stop stays under this much of the account. 0 skips those trades instead.</div>
           </div>
           <div class="field">
             <label for="st-max-position">Maximum per position %</label>
@@ -1855,7 +1875,13 @@ function renderPaper(d) {
 // trades would have made money is keeping the app out of winners.
 const SKIP_RULES = {against: 'Moved against the news', exhausted: 'Move already spent',
   unconfirmed: 'Opinion source, unconfirmed', capped: 'Price capped by the news',
-  reward_risk: 'Story too small for the stock', cash: 'Not enough cash in the paper account'};
+  reported: 'Headline already reports the move', intraday: 'Intraday story',
+  queued: 'Out-of-hours earnings, bought after the gap', illiquid: 'Too small or thinly traded',
+  reward_risk: 'Story too small for the stock', cash: 'Not enough cash in the paper account',
+  risk: 'Smallest position risks too much of the account', size: 'Position too small for the fees',
+  short_impact: 'Short, impact too low', short_price: 'Short, share price too low',
+  volatility: 'Stock too calm or too erratic for a long', wrong_company: 'Ticker belongs to another company',
+  stale: 'No fresh price (results optimistic)', spread: 'Bid-ask spread too wide'};
 function renderSkipped(k) {
   const card = $('#pp-skip-card');
   if (!k) { card.style.display = 'none'; return; }
@@ -1974,10 +2000,10 @@ function renderAccounts(accounts) {
     c.acct = a;
     c.el.querySelector('.acct-name').textContent = 'Paper account';
     c.el.querySelector('.acct-sub').textContent =
-      `${+(a.risk_pct * 100).toFixed(2)}% risk per trade · ${a.taken} taken · ${a.skipped_cash} skipped for cash · max drawdown -${(a.max_drawdown * 100).toFixed(1)}%`;
+      `${+(a.risk_pct * 100).toFixed(2)}% risk per trade · ${a.taken} taken · ${a.skipped_cash} not affordable · max drawdown -${(a.max_drawdown * 100).toFixed(1)}%`;
     const open = a.open ? ` (${a.open} open, ${moneySigned(a.unrealised_pnl)})` : '';
     c.el.querySelector('.eq-foot').textContent =
-      `Free funds ${fmtMoney(a.cash)} · Invested ${fmtMoney(a.invested)}${open} · Started with ${fmtMoney(a.budget)}`;
+      `Free funds ${fmtMoney(a.cash)} · Invested ${fmtMoney(a.invested)}${open} · Started with ${fmtMoney(a.budget)}${a.since ? ` on ${a.since.slice(0, 10)}` : ''}`;
     c.el.querySelectorAll('.eq-range button').forEach(b =>
       b.classList.toggle('on', Number(b.dataset.range) === c.range));
     drawAccountChart(c);
@@ -2591,6 +2617,9 @@ function renderSettings(s) {
   $('#st-fee').value = +(s.PAPER_FEE_PER_ORDER ?? 1).toFixed(2);
   $('#st-fx-fee').value = +(((s.PAPER_FX_FEE_PCT ?? 0.0025) * 100).toFixed(3));
   $('#st-budget').value = s.PAPER_BUDGET ?? 1000;
+  $('#st-home-currency').value = s.PAPER_HOME_CURRENCY || 'USD';
+  $('#st-since').value = s.PAPER_ACCOUNT_SINCE || '';
+  $('#st-max-risk').value = +(((s.PAPER_MAX_RISK_PCT ?? 0.06) * 100).toFixed(2));
   $('#st-risk').value = +(((s.PAPER_RISK_PCT ?? 0.01) * 100).toFixed(2));
   $('#st-max-position').value = +(((s.PAPER_MAX_POSITION_PCT ?? 0.25) * 100).toFixed(2));
 
@@ -2613,7 +2642,8 @@ function renderSettings(s) {
   $('#st-max-pos').value = s.MAX_OPEN_POSITIONS ?? 20;
   $('#st-allow-shorts').checked = !!s.ALLOW_SHORTS;
   $('#st-notify-shorts').checked = !!s.NOTIFY_SHORTS;
-  $('#st-short-impact').value = s.SHORT_MIN_IMPACT || 'CRITICAL';
+  $('#st-short-impact').value = s.SHORT_MIN_IMPACT || 'HIGH';
+  $('#st-short-price').value = s.SHORT_MIN_PRICE_USD ?? 5;
   $('#st-reddit-enabled').checked = !!s.REDDIT_ENABLED;
   $('#st-reddit-trade').checked = !!s.REDDIT_CAN_TRADE;
   $('#st-reddit-comments').value = s.REDDIT_COMMENTS_PER_POST ?? 10;
@@ -2648,6 +2678,10 @@ $('#st-save').addEventListener('click', async () => {
   if (!isFinite(risk) || risk < 0.1 || risk > 5) { setSettingsMsg('Risk per trade must be between 0.1% and 5%.', 'err'); return; }
   const maxPosition = Number($('#st-max-position').value);
   if (!isFinite(maxPosition) || maxPosition < 1 || maxPosition > 100) { setSettingsMsg('Maximum per position must be between 1% and 100%.', 'err'); return; }
+  const maxRisk = Number($('#st-max-risk').value);
+  if (!isFinite(maxRisk) || maxRisk < 0 || maxRisk > 25) { setSettingsMsg('Maximum risk for a small account must be between 0% and 25%.', 'err'); return; }
+  const shortPrice = Number($('#st-short-price').value);
+  if (!isFinite(shortPrice) || shortPrice < 0 || shortPrice > 1000) { setSettingsMsg('The minimum share price for a short must be between $0 and $1000.', 'err'); return; }
   const threads = parseInt($('#st-threads').value, 10);
   const minConf = parseInt($('#st-min-conf').value, 10);
   if (!isFinite(minConf) || minConf < 0 || minConf > 100) { setSettingsMsg('Minimum confidence must be between 0 and 100.', 'err'); return; }
@@ -2684,6 +2718,9 @@ $('#st-save').addEventListener('click', async () => {
     PAPER_BUDGET: budget,
     PAPER_RISK_PCT: risk / 100,
     PAPER_MAX_POSITION_PCT: maxPosition / 100,
+    PAPER_MAX_RISK_PCT: maxRisk / 100,
+    PAPER_HOME_CURRENCY: $('#st-home-currency').value.trim() || 'USD',
+    PAPER_ACCOUNT_SINCE: $('#st-since').value.trim(),
     SCAN_EUROPE: $('#st-scan-europe').checked,
     MIN_CONFIDENCE: minConf,
     LET_WINNERS_RUN: $('#st-let-run').checked,
@@ -2692,6 +2729,7 @@ $('#st-save').addEventListener('click', async () => {
     ALLOW_SHORTS: $('#st-allow-shorts').checked,
     NOTIFY_SHORTS: $('#st-notify-shorts').checked,
     SHORT_MIN_IMPACT: $('#st-short-impact').value,
+    SHORT_MIN_PRICE_USD: shortPrice,
     REDDIT_ENABLED: $('#st-reddit-enabled').checked,
     REDDIT_CAN_TRADE: $('#st-reddit-trade').checked,
     REDDIT_COMMENTS_PER_POST: redditComments,

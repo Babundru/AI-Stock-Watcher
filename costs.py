@@ -8,20 +8,26 @@ as one round-trip fraction of the position subtracted from its return:
   * PAPER_FEE_PER_ORDER - a fixed amount per order, paid opening and again
     closing. As a fraction it depends on the position's size, which is the
     point: $1 is nothing on $1,000 and 4% on $25.
-  * PAPER_FX_FEE_PCT - converting dollars into the stock's currency and
-    back, for anything not listed in the US.
+  * PAPER_FX_FEE_PCT - converting the account's currency
+    (PAPER_HOME_CURRENCY) into the stock's and back, for anything priced in
+    another one. Only the fee depends on it: every amount stays in dollars.
 
 Pure: no network, no files.
 """
+
+import math
 
 import config
 import markets
 
 
 def is_foreign(ticker):
-    """Whether buying `ticker` means converting the account's dollars - any
-    listing outside the US."""
-    return markets.market_key(ticker) != markets.US
+    """Whether buying `ticker` means converting the account's money: its
+    listing is priced in another currency than PAPER_HOME_CURRENCY. For a
+    dollar account that is any listing outside the US; for a euro one it is
+    the US ones and not Frankfurt or Paris. An exchange whose currency isn't
+    known (markets.currency) counts as foreign."""
+    return markets.currency(ticker) != (config.PAPER_HOME_CURRENCY or "USD")
 
 
 # Rough dollars per unit of the currencies the app trades in (Oct 2026), for
@@ -62,11 +68,23 @@ def fixed_fees_pct(size, orders=2):
     return orders * fee / size
 
 
+def min_size_for_fees(max_pct, orders=2):
+    """The smallest position, in dollars, whose `orders` orders' fixed fees
+    cost at most `max_pct` of it, rounded up to the cent so that a position
+    of exactly this size passes. 0 with no fee or no limit."""
+    fee = float(config.PAPER_FEE_PER_ORDER or 0)
+    if fee <= 0 or not max_pct or max_pct <= 0:
+        return 0.0
+    # The inner round drops float noise that would push 100.00 up to 100.01.
+    return math.ceil(round(orders * fee / max_pct * 100, 6)) / 100
+
+
 def round_trip_pct(trade, size=None, base_pct=None):
     """Everything a trade pays besides the spread, as a fraction of its
     position: `base_pct` (PAPER_COST_PCT when None), the fixed fees on
     `size` dollars (the trade's own position_usd when None) and, for a
-    foreign listing, the conversion both ways. A trade that sold half at
+    listing in another currency than the account's (is_foreign), the
+    conversion both ways. A trade that sold half at
     its target (half_exit_gain) placed a third order."""
     base = float(config.PAPER_COST_PCT if base_pct is None else base_pct)
     size = size if size is not None else trade.get('position_usd')

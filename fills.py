@@ -18,7 +18,9 @@ $6 stock) - the spread is estimated from the company's size.
 A fill also has to be *possible*: entry_problem refuses a price older than
 config.ENTRY_MAX_PRICE_AGE_MIN (plus the exchange's reporting delay), one
 from before the article was published, and a spread wider than
-config.ENTRY_MAX_SPREAD_PCT.
+config.ENTRY_MAX_SPREAD_PCT. On an exchange whose trades Yahoo reports late a
+price from before the article says nothing yet about whether the stock has
+traded since; retry_entry_at says when it will, and the entry waits for that.
 
 Everything here is pure: prices and quotes come in (price_lookup), a price
 and a verdict go out. Spreads are the full bid-ask gap as a fraction of the
@@ -188,6 +190,29 @@ def entry_problem(fill, price_time, delay_min=0, published_at=None, now=None):
         return 'spread', (f"bid-ask spread {fill['spread_pct'] * 100:.2f}% ({how}) is wider "
                           f"than {config.ENTRY_MAX_SPREAD_PCT * 100:.2f}%")
     return None
+
+
+# Minutes added to an exchange's reporting delay before asking again for a
+# price that postdates a story: the first 1-minute bar after it has to finish
+# and reach the feed.
+RETRY_MARGIN_MIN = 3
+
+
+def retry_entry_at(price_time, delay_min=0, published_at=None, now=None):
+    """When to try an entry again that has no trade since the story only
+    because the exchange's prices arrive `delay_min` late (London, about 15
+    minutes): the time from which the delayed data can hold one. None when
+    waiting can't help - the feed isn't delayed, the price already postdates
+    the story, or that time has passed and there still was no trade."""
+    now = _as_datetime(now) or datetime.datetime.now(datetime.timezone.utc)
+    printed, published = _as_datetime(price_time), _as_datetime(published_at)
+    if not delay_min or printed is None or published is None:
+        return None
+    # A publish time still to come is a feed's wrong clock, not one to wait on.
+    if printed >= published or published > now:
+        return None
+    ready = published + datetime.timedelta(minutes=delay_min + RETRY_MARGIN_MIN)
+    return ready if ready > now else None
 
 
 def exit_haircut(trade):

@@ -49,6 +49,12 @@ RULE_LABELS = {
     'illiquid': "too small or thinly traded",
     'reward_risk': "story too small for the stock",
     'cash': "not enough cash in the paper account",
+    'risk': "smallest position risks too much of the account",
+    'size': "position too small for the fees",
+    'short_impact': "short, impact too low",
+    'short_price': "short, share price too low",
+    'volatility': "stock too calm or too erratic for a long",
+    'wrong_company': "ticker belongs to another company",
     # fills.entry_problem. A 'stale' record opened at the old price it was
     # refused for, so its results flatter it - the price hadn't caught up.
     'stale': "no fresh price (results optimistic)",
@@ -156,7 +162,8 @@ class ShadowBook:
                                 if plan.get('settled_stop_pct') else None),
             "peak_gain": 0.0,
             "let_run": bool(config.LET_WINNERS_RUN),
-            "take_half": bool(config.LET_WINNERS_RUN and config.TAKE_HALF_AT_TARGET),
+            "take_half": strategy.takes_half(_nominal_size(
+                {'stop_pct': stop_pct, 'confidence': confidence, 'impact': impact})),
             "trailing": False,
             "opened_at": opened_at.isoformat(),
             "expires_at": strategy.time_exit_at(opened_at, horizon, ticker).isoformat(),
@@ -253,7 +260,7 @@ def _nominal_size(record):
     s = paper_account.settings()
     stop = record.get('stop_pct') or strategy.max_stop_pct()
     conv = paper_account.conviction(record.get('confidence'), record.get('impact'))
-    return min(s['budget'] * s['risk_pct'] * conv / stop, s['budget'] * s['max_position_pct'])
+    return paper_account.wanted_size(s['budget'], stop, conv, s)[0]
 
 
 def _avg(values):

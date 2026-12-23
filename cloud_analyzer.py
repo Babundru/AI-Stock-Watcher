@@ -91,10 +91,11 @@ class CloudAnalyzer:
         """(model, parsed JSON reply) from the first model, in priority
         order, that gives one - or (None, None) if none did.
 
-        No model is ever taken out of the queue or held back for later
-        requests: every request starts again at the preferred model, so a
-        single passing error never pushes a whole scan onto a pricier
-        fallback. A model whose call fails outright (the provider has
+        No model is taken out of the queue for a passing error: every
+        request starts again at the preferred model, so one never pushes a
+        whole scan onto a pricier fallback. Only a model the provider says it
+        doesn't have (404 model_not_found) is left out, for a day
+        (cloud_providers.usable). A model whose call fails outright (the provider has
         logged why) is simply retried, up to MODEL_ATTEMPTS calls, before
         the request moves on. A call that came back - even with a reply
         that wasn't JSON - is already paid for, so it is not repeated;
@@ -104,7 +105,8 @@ class CloudAnalyzer:
         that has run out no further call is made, and the article fails
         like any other.
         """
-        for i, (model, provider) in enumerate(self.providers):
+        providers = cloud_providers.usable(self.providers)
+        for i, (model, provider) in enumerate(providers):
             if self._out_of_time():
                 return None, None
             for attempt in range(1, MODEL_ATTEMPTS + 1):
@@ -113,14 +115,16 @@ class CloudAnalyzer:
                     break
                 if self._out_of_time():
                     return None, None
+                if cloud_providers.missing_since(provider) is not None:
+                    break  # no such model: a second call would only say so again
                 if attempt < MODEL_ATTEMPTS:
                     self._log(f"   ↪ {model} failed - retrying it "
                               f"(attempt {attempt + 1} of {MODEL_ATTEMPTS})")
             data = parse_json_response(text)
             if data:
                 return model, data
-            if i + 1 < len(self.providers):
-                nxt = self.providers[i + 1][0]
+            if i + 1 < len(providers):
+                nxt = providers[i + 1][0]
                 reason = ("failed every attempt" if text is None
                           else "gave no usable reply")
                 self._log(f"   ↪ {model} {reason} - trying {nxt}")
@@ -208,7 +212,7 @@ class CloudAnalyzer:
         prompt = build_triage_prompt(article, portfolio_tickers)
         if not prompt or not self.providers or self._out_of_time():
             return None
-        model, provider = self.providers[0]
+        model, provider = cloud_providers.usable(self.providers)[0]
         data = parse_json_response(provider.complete(prompt, system=JSON_ONLY_SYSTEM_PROMPT))
         verdict = data.get('relevant') if isinstance(data, dict) else None
         if verdict is False:

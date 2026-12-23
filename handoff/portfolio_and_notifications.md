@@ -70,6 +70,25 @@ won) changed two things: out-of-hours news of a type in
 next open - rule `queued`, followed as a skipped trade - and the break-even
 stop counts every cost (below). The same release fixed European positions
 never being priced (see Exit).
+Strategy `v11` (Dec 2026) changed the news flow, not the rules (see
+`data_sources.md`).
+Strategy `v12` (Dec 2026, from the ledger, and to run a ~$214 account)
+changed: `MERGER_ARB` off, a `volatility` band for longs, INTRADAY longs
+inside it held over DAYS, HIGH shorts traded but not under
+`SHORT_MIN_PRICE_USD`, a `wrong_company` check, positions raised to the
+smallest size the fees allow, no half sold at the target on small positions,
+an account start date and home currency, and the late retry for delayed
+exchanges. It fixed stops booked at a level that never traded (see Exit), so
+v9-v11 stop-outs are flattered next to v12's.
+
+**Deploying v12** - the VM's `data/settings.json` overrides the defaults and
+nothing migrates it. Set, in Settings or by hand:
+`SHORT_MIN_IMPACT` `HIGH` (it still says CRITICAL), `PAPER_BUDGET` 214 (still
+1000), `PAPER_HOME_CURRENCY` `EUR`, `PAPER_ACCOUNT_SINCE` the deploy date -
+with a time ("2026-12-23T18:00", Romanian) if trades were opened earlier that
+day - and take the dead model (`anthropic/claude-haiku-5.5`, 404 on Routera)
+out of `CLOUD_AI_MODEL`. If `MERGER_ARB` is in the file as true, remove it.
+Positions still open keep their exits and stay out of the new account.
 
 **Entry** (`main.py:_decide_trade`, cheapest checks first):
 - Only exchanges `markets.py` models (US + the European venues), narrowed by
@@ -77,7 +96,10 @@ never being priced (see Exit).
   `TRADE_OTHER_EXCHANGES`. Not followed as a skipped trade.
 - Short gates: `ALLOW_SHORTS` / `NOTIFY_SHORTS` (both off = negative news
   on an unowned stock is skipped outright) and `SHORT_MIN_IMPACT`
-  (default CRITICAL). `ALLOW_SHORTS` off with `NOTIFY_SHORTS` on sends the
+  (default HIGH since v12). A short refused for its impact goes through the
+  price checks (and waits for its entry time) all the same and is followed as
+  a skipped trade: rule `short_impact` if nothing else but sizing stood in
+  its way, otherwise the rule that did. `ALLOW_SHORTS` off with `NOTIFY_SHORTS` on sends the
   setup marked "not tracked" and opens no watch.
 - The stock's own exchange must be in its regular session
   (`strategy.market_open`). An exchange `markets.py` doesn't model (Sydney,
@@ -109,7 +131,8 @@ never being priced (see Exit).
   over the same window. In multiples of the 14-day ATR (the "daily range",
   2% when unknown), first match wins:
   - `capped` - the screen said `value_is_capped` (a cash takeover's target)
-    on a short, or with `MERGER_ARB` off. With it on (the default) a long is
+    on a short, or with `MERGER_ARB` off (the default since v12: these
+    positions tied up all the cash for weeks). With it on a long is
     **merger arbitrage** (`strategy._merger_arb`, `mode: merger_arb`): held
     over WEEKS for a raised or rival bid, fixed `MERGER_ARB_STOP_PCT` (5%)
     stop, `MERGER_ARB_TARGET_PCT` (5%) target, no `exhausted`/`reward_risk`
@@ -119,7 +142,10 @@ never being priced (see Exit).
     `REPORTED_MOVE_MAX_PCT` (5%) - the model's `reported_move_pct` or
     `strategy.headline_move_pct`'s regex, whichever is larger. Not for
     `event_type` M&A.
-  - `intraday` - the model's horizon is INTRADAY (`SKIP_INTRADAY`).
+  - `intraday` - the model's horizon is INTRADAY (`SKIP_INTRADAY`), except a
+    long whose ATR is known and inside the `volatility` band: with
+    `INTRADAY_IN_BAND_AS_DAYS` that one is traded over DAYS (the plan's
+    `horizon`, which the watch, its time exit and the ledger all take).
   - `against` - moved more than `AGAINST_NEWS_ATR_MULT` (0.5) daily ranges
     against the news: the market reads it differently.
   - `exhausted` - moved with it past both `EXHAUSTED_ATR_MULT` (3) daily
@@ -149,6 +175,23 @@ never being priced (see Exit).
   `MIN_DAILY_TURNOVER_USD` ($1M), from the quote and the context's
   `avg_turnover` at rough FX rates (`costs.approx_usd` - London turnover is
   in pence, its market cap in pounds). Followed as a skipped trade.
+- **A delayed exchange's price from before the story** (London, ~15 min):
+  `fills.entry_problem` allows for the delay in the price's age, but a price
+  printed before publication can't show the news has traded. Since v12 the
+  signal then waits in `_pending_entries` until publication + the delay + 3
+  min (`fills.retry_entry_at`) and is judged once more on the data of that
+  moment; still no trade since, or the market shut by then, is `stale`.
+- After those, so that their skipped-trade results keep their meaning (v12):
+  - `wrong_company` - Yahoo's name for the ticker is clearly another company
+    than the analysis's `target_company` (`company_match.py`; ONC, BeOne
+    Medicines, for a story on OncoC4). Uses the names, former name,
+    description and web address from the entry's own quote request. Measured
+    on the ledger's 513 ticker/company pairs: 7 refused, all of them really
+    another company. Missing names pass, and without a description from Yahoo
+    it only logs a warning (what ties Raytheon to RTX is in there).
+  - `short_price` - a short under `SHORT_MIN_PRICE_USD` ($5, rough dollars).
+  - `volatility` - a long whose ATR is outside `ENTRY_MIN_ATR_PCT` (2.5%) to
+    `ENTRY_MAX_ATR_PCT` (6%). Not for merger arbitrage or an unknown ATR.
 - An alert whose direction contradicts an open position in the same
   ticker closes it first (`news_reversal`).
 
@@ -156,7 +199,10 @@ never being priced (see Exit).
 - **Every 1-minute bar** since the last pass is run through the rules
   (`main._run_bars`), not just the newest price: a stop triggers on a bar's
   low (a short's high) and fills at the stop's level, or at the bar's open
-  when it gapped past it; a target order likewise. Within a bar the stop is
+  when it gapped past it; a target order likewise. The stop checked is the
+  one in force when the bar opens: until v12 the settled stop only replaced
+  the first-day one after the bar was read, and a next-day bar trading
+  91.5-92 was booked at the 93.33 stop. Within a bar the stop is
   checked before the bar's best price may ratchet it, and a stop raised by
   the high is then checked against the close. Only finished bars from the
   stock's own regular session, after the position's opening minute;
@@ -185,7 +231,9 @@ never being priced (see Exit).
   (`trailing: true`, one "TARGET REACHED" notification). Fires as
   `stop_loss` below break-even, `trailing_stop` at or above it.
 - **Target** closes the watch only when `let_run` is false. With
-  `TAKE_HALF_AT_TARGET` (`take_half`, v9) half is sold there: the target's
+  `TAKE_HALF_AT_TARGET` (`take_half`, v9; since v12 only where three orders'
+  fees stay within `PAPER_MAX_FEE_PCT` of the position - `strategy.takes_half`,
+  $150 with a $1 fee) half is sold there: the target's
   level is recorded as `half_exit_gain` on the position (and the paper
   trade, `note_half_exit`), the notification says to sell half, and the
   close books `strategy.blended_gain` - half at the target less half the
@@ -274,16 +322,35 @@ kept in the browser's localStorage.
   that scale is flat now, waiting for sizing by event type (C9). Capped at
   `PAPER_MAX_POSITION_PCT` (25%, "Maximum per position %" in Settings) of
   the account and at the free cash;
-  under `PAPER_MIN_POSITION` ($20) the trade is refused, and so is one whose
-  fixed fees (2 x `PAPER_FEE_PER_ORDER`) would be more than
-  `PAPER_MAX_FEE_PCT` (2%) of it - with a $1 fee, anything under $100.
+  under `PAPER_MIN_POSITION` ($20) the trade is refused.
+- **Small accounts** (v12): when that size is under the smallest one whose
+  fixed fees (2 x `PAPER_FEE_PER_ORDER`) stay within `PAPER_MAX_FEE_PCT` (2%)
+  - $100 with a $1 fee - the position is raised to it, past
+  `PAPER_MAX_POSITION_PCT` if need be, provided the cash covers it and its
+  loss at the stop is at most `PAPER_MAX_RISK_PCT` (6%) of the account. A $214
+  account therefore holds two $100 positions, and risks up to 6% on each,
+  not 1%. Under $200 it can't take the widest (12% first-day) stops, under
+  $100 nothing at all. Refusals: `cash`, `risk` (the stop), `size` (the
+  position or the account too small for the fees).
+- **Starting over** (`PAPER_ACCOUNT_SINCE`, v12): only trades opened from that
+  date on are in the replay and the sizing; older ones, open or closed, stay
+  in the ledger and its statistics, shown without a dollar size. A
+  start still to come is refused by the settings page and ignored (all trades
+  count, one line in the journal) when edited in by hand.
+- **Open positions keep their recorded size** (`position_usd`) in the replay,
+  whatever is excluded or changed in the settings meanwhile; cash can go
+  negative, and new entries are then refused for cash. Closed trades are
+  re-sized under today's rules.
 - **Cash**: a position ties its size up until it closes. `main._decide_trade`
   sizes every new trade from the trading account (`PAPER_RISK_PCT`) and, if
-  the cash can't cover it, refuses it and follows it as a skipped trade
-  (rule `cash`). The other accounts are replays and may skip different ones.
+  it can't take it, refuses it and follows it as a skipped trade
+  (rule `cash`, `risk` or `size`). The other accounts are replays and may skip different ones.
 - **Costs** (`costs.round_trip_pct`): `PAPER_COST_PCT` + the fixed fee
   per order on both orders, as a fraction of the size + `PAPER_FX_FEE_PCT`
-  each way for a listing outside the US. Charged at entry, so an open
+  each way for a listing priced in another currency than the account's
+  (`PAPER_HOME_CURRENCY`, default USD; `markets.currency`): an EUR account
+  pays it on US stocks and not on Frankfurt or Paris. Amounts stay in dollars
+  either way. Charged at entry, so an open
   position is worth size x (1 + move - costs - half its spread). The replay
   costs closed trades the same way from their `gross_pct`, on the size it
   gave them (`nets`), so the account is under today's rules like its sizes;

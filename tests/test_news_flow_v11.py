@@ -31,7 +31,7 @@ class FeedsTest(unittest.TestCase):
         self.addCleanup(setattr, config, 'SCAN_TAKEOVER_SCOOPS', self._saved)
 
     def test_version(self):
-        self.assertEqual(strategy.STRATEGY_VERSION, "v11")
+        self.assertEqual(strategy.STRATEGY_VERSION, "v12")
 
     def test_takeover_scoops_follow_the_setting(self):
         collector = NewsCollector()

@@ -38,7 +38,8 @@ TUNABLE = ("MIN_IMPACT", "MIN_CONFIDENCE", "ALLOW_SHORTS", "SHORT_MIN_IMPACT",
            "TAKE_HALF_AT_TARGET", "TRAIL_AFTER_TARGET_MULT", "MIN_MOVE_ATR_MULT",
            "EXHAUSTED_ATR_MULT", "EXHAUSTED_MAX_ATR_MULT", "AGAINST_NEWS_ATR_MULT",
            "REPORTED_MOVE_MAX_PCT", "MERGER_ARB", "SKIP_INTRADAY", "ENTRY_DELAY_AFTER_OPEN_MIN",
-           "ENTRY_WAIT_FOR_SESSION", "QUEUED_SKIP_EVENT_TYPES",
+           "ENTRY_WAIT_FOR_SESSION", "QUEUED_SKIP_EVENT_TYPES", "ENTRY_MIN_ATR_PCT",
+           "ENTRY_MAX_ATR_PCT", "INTRADAY_IN_BAND_AS_DAYS", "SHORT_MIN_PRICE_USD",
            "MIN_MARKET_CAP_USD", "MIN_DAILY_TURNOVER_USD", "PAPER_RISK_PCT")
 
 PROMPT = """You are reviewing a news-driven paper-trading strategy, as its weekly reviewer. Below
@@ -326,7 +327,7 @@ def write_review(providers, paper, shadows, panel_scores, log=print):
 
 def _ask_for_review(providers, prompt, log):
     import cloud_providers
-    for model, provider in providers:
+    for model, provider in cloud_providers.usable(providers):
         left = cloud_providers.time_left()
         if left is not None and left < cloud_providers.MIN_CALL_SECONDS:
             break

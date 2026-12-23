@@ -558,7 +558,7 @@ class PaperTrader:
     def size_new_trade(self, stop_pct, confidence, impact):
         """Size a trade about to open, in the trading account as it stands:
         {'size', 'risk_usd', 'conviction', 'account', 'cash', 'budget'}, or
-        {'size': None, 'reason', ...} when the cash can't cover it."""
+        {'size': None, 'rule', 'reason', ...} when it can't be opened."""
         acct = paper_account.replay(self.counted(), self.cost_pct, curve=False)
         s = paper_account.settings()
         got = paper_account.position_size(s['budget'] + acct['realised_pnl'], acct['cash'],
@@ -642,6 +642,8 @@ class PaperTrader:
             size = primary['sizes'].get(p['watch_id']) if primary else None
             p['position_usd'] = size
             p['skipped_reason'] = primary['skipped'].get(p['watch_id']) if primary else None
+            if primary and p['watch_id'] in primary['before']:
+                p['skipped_reason'] = f"opened before it started ({primary['since']})"
             p['unrealised_usd'] = (round(size * p['unrealised_pct'], 2)
                                    if size and p['unrealised_pct'] is not None else None)
         # The same for closed trades: what each made or lost in money.
@@ -672,6 +674,7 @@ class PaperTrader:
             a.pop('skipped', None)
             a.pop('sizes', None)
             a.pop('nets', None)
+            a.pop('before', None)
 
         marked = [p['unrealised_pct'] for p in positions
                   if p['unrealised_pct'] is not None]

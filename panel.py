@@ -237,12 +237,14 @@ class Panel:
         """(model, reply) from the agent's own model - the list's
         agent_index-th, so each agent runs on a different one where the list
         has several - falling back along the list, or (None, None)."""
-        n = len(self.providers)
+        # Without the models the provider doesn't have (cloud_providers.usable).
+        providers = cloud_providers.usable(self.providers)
+        n = len(providers)
         for k in range(min(n, MODELS_PER_AGENT)):
             left = cloud_providers.time_left()
             if left is not None and left < cloud_providers.MIN_CALL_SECONDS:
                 break
-            model, provider = self.providers[(agent_index + k) % n]
+            model, provider = providers[(agent_index + k) % n]
             # A transient failure gets one more try of the same model, within
             # PANEL_DEADLINE (cloud_providers.complete_retrying).
             data = parse_json_response(cloud_providers.complete_retrying(
