@@ -138,6 +138,17 @@ SUFFIX_MARKETS = {
     "AT": "ATHENS",
 }
 
+# The currency each market's listings are priced in - only for telling whether
+# buying there means converting the account's money (costs.is_foreign).
+# London quotes in pence, which is still pounds.
+CURRENCIES = {
+    US: "USD",
+    "LSE": "GBP", "SIX": "CHF", "STOCKHOLM": "SEK", "COPENHAGEN": "DKK", "OSLO": "NOK",
+    "WARSAW": "PLN", "PRAGUE": "CZK", "BUDAPEST": "HUF",
+    "XETRA": "EUR", "EURONEXT": "EUR", "EURONEXT_BE": "EUR", "DUBLIN": "EUR", "MILAN": "EUR",
+    "MADRID": "EUR", "VIENNA": "EUR", "HELSINKI": "EUR", "ATHENS": "EUR",
+}
+
 EUROPEAN_MARKETS = frozenset(key for key in MARKETS if key != US)
 
 # Every region, open or not, so a caller can name the closed ones too.
@@ -213,6 +224,12 @@ def market_key(ticker):
     if "." in str(ticker or "") and not _is_class_share(ticker):
         return None
     return US
+
+
+def currency(ticker):
+    """The currency `ticker`'s listing is priced in, or None on an exchange
+    this module doesn't model."""
+    return CURRENCIES.get(market_key(ticker))
 
 
 def _is_class_share(ticker):

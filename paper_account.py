@@ -25,9 +25,23 @@ Sizing (position_size)
   ledger showed confidence predicting results backwards; that scale is now
   flat (CONVICTION_LOW/HIGH).
 - Capped at PAPER_MAX_POSITION_PCT of the account and at the cash free; a
-  position that would come out under PAPER_MIN_POSITION is refused, and so
-  is one so small that the broker's fixed fees (costs.py) would cost more
-  than PAPER_MAX_FEE_PCT of it.
+  position that would come out under PAPER_MIN_POSITION is refused.
+- Where that is so small that the broker's fixed fees (costs.py) would cost
+  more than PAPER_MAX_FEE_PCT of it, the position is raised to the smallest
+  size they allow - past PAPER_MAX_POSITION_PCT if need be - when the cash
+  covers it and its loss at the stop is at most PAPER_MAX_RISK_PCT of the
+  account. Otherwise it is refused, saying which of these it failed.
+
+A position still open keeps the size it was really opened with (the ledger's
+position_usd) whatever the rules say now: excluding an earlier trade or
+changing a setting can't take it out of the account and free the cash it
+holds. If that leaves less than nothing, cash is negative and new entries are
+refused for cash until it isn't. A closed trade is sized by today's rules;
+with the settings unchanged and nothing excluded that is the size it had, as
+the live decision was made on this same replay.
+
+With PAPER_ACCOUNT_SINCE set, only trades opened from then on are in the
+account: older ones - still open or not - neither use its cash nor add to it.
 
 Every trade is costed the same way (costs.py: the fixed fee on the size
 given here, currency conversion, PAPER_COST_PCT), closed ones included -
@@ -46,6 +60,7 @@ import config
 import costs
 import fills
 import strategy
+from local_time import TIMEZONE
 
 LONG = strategy.LONG
 SHORT = strategy.SHORT
@@ -85,7 +100,45 @@ def settings(risk_pct=None):
         'max_position_pct': float(config.PAPER_MAX_POSITION_PCT),
         'min_position': float(config.PAPER_MIN_POSITION),
         'max_fee_pct': float(config.PAPER_MAX_FEE_PCT or 0),
+        'max_risk_pct': float(config.PAPER_MAX_RISK_PCT or 0),
     }
+
+
+def start_time(text):
+    """A PAPER_ACCOUNT_SINCE value in epoch seconds; ValueError when it isn't
+    a date. One without a time or a timezone is local, like the timestamps in
+    the ledger."""
+    since = datetime.datetime.fromisoformat(str(text).strip())
+    if since.tzinfo is None:
+        since = TIMEZONE.localize(since)
+    return since.timestamp()
+
+
+# The future start last warned about, so that it is said once and not at
+# every replay.
+_warned_since = None
+
+
+def account_since():
+    """When the account starts (config.PAPER_ACCOUNT_SINCE), in epoch
+    seconds, or None when it counts every trade. A start still to come (the
+    settings page refuses one, a hand edit doesn't) is ignored until then:
+    no trade would be in the account, so none would use its cash."""
+    global _warned_since
+    text = str(config.PAPER_ACCOUNT_SINCE or '').strip()
+    if not text:
+        return None
+    try:
+        since = start_time(text)
+    except ValueError:
+        return None
+    if since > datetime.datetime.now(datetime.timezone.utc).timestamp():
+        if _warned_since != text:
+            _warned_since = text
+            print(f"[paper account] PAPER_ACCOUNT_SINCE {text} is in the future - ignored until "
+                  f"then, every trade counts", flush=True)
+        return None
+    return since
 
 
 def risk_levels():
@@ -93,23 +146,56 @@ def risk_levels():
     return [float(config.PAPER_RISK_PCT)]
 
 
+def wanted_size(account, stop, conv, s):
+    """The size a trade should get, cash aside: (dollars, whether it was
+    raised to the smallest size the fixed fees allow)."""
+    size = min(account * s['risk_pct'] * conv / stop, account * s['max_position_pct'])
+    floor = costs.min_size_for_fees(s.get('max_fee_pct'))
+    if size < floor and s.get('max_risk_pct'):
+        return max(floor, s['min_position']), True
+    return size, False
+
+
 def position_size(account, cash, stop_pct, confidence, impact, s):
     """How much to put into a new trade: {'size', 'risk_usd', 'conviction'},
-    or {'size': None, 'reason'} when it can't be opened. `s` is settings()."""
+    or {'size': None, 'rule', 'reason'} when it can't be opened - for want of
+    cash ('cash'), because the smallest position the fees allow would risk
+    too much ('risk'), or because the position or the account is too small
+    ('size'). `s` is settings()."""
+    # To the cent, as the account reports them: the replay has to reach the
+    # same answer later as the live decision did.
+    account, cash = round(account, 2), round(cash, 2)
     stop = stop_pct if stop_pct and stop_pct > 0 else strategy.max_stop_pct()
     conv = conviction(confidence, impact)
-    wanted = account * s['risk_pct'] * conv / stop
-    size = min(wanted, account * s['max_position_pct'], cash)
-    if size < s['min_position']:
-        return {'size': None, 'conviction': conv,
-                'reason': (f"not enough cash in the ${s['budget']:,.0f} paper account "
-                           f"(${max(cash, 0):,.2f} free, ${s['min_position']:,.0f} minimum per position)")}
-    fees = costs.fixed_fees_pct(size)
-    if s.get('max_fee_pct') and fees > s['max_fee_pct']:
-        return {'size': None, 'conviction': conv,
-                'reason': (f"a ${size:,.2f} position is too small for the broker's fees - "
-                           f"${float(config.PAPER_FEE_PER_ORDER):,.2f} an order would cost "
-                           f"{fees * 100:.1f}% of it (at most {s['max_fee_pct'] * 100:.1f}%)")}
+    floor = costs.min_size_for_fees(s.get('max_fee_pct'))
+    size, raised = wanted_size(account, stop, conv, s)
+    fee_text = (f"${float(config.PAPER_FEE_PER_ORDER or 0):,.2f} an order may cost at most "
+                f"{(s.get('max_fee_pct') or 0) * 100:.1f}% of it")
+
+    def no(rule, reason):
+        return {'size': None, 'conviction': conv, 'rule': rule, 'reason': reason}
+
+    if raised:
+        if account < size:
+            return no('size', f"the paper account is down to ${max(account, 0):,.2f}, under the "
+                              f"${size:,.2f} the smallest position takes ({fee_text})")
+        risk, limit = size * stop, account * s['max_risk_pct']
+        if risk > limit + 1e-9:
+            return no('risk', f"the smallest position the broker's fees allow (${size:,.2f}) would "
+                              f"lose ${risk:,.2f} at its {stop * 100:.1f}% stop - over "
+                              f"{s['max_risk_pct'] * 100:.1f}% of the ${account:,.2f} paper account")
+    elif size < floor:
+        return no('size', f"a ${size:,.2f} position is too small for the broker's fees - "
+                          f"{fee_text}, which takes ${floor:,.2f}")
+    elif size < s['min_position']:
+        return no('size', f"a ${size:,.2f} position is under the ${s['min_position']:,.2f} minimum - "
+                          f"the ${account:,.2f} paper account is too small for this stock's stop")
+    need = max(floor, s['min_position'])
+    if cash < need:
+        why = "the least the broker's fees allow" if floor > s['min_position'] else "the minimum"
+        return no('cash', f"not enough cash in the paper account (${max(cash, 0):,.2f} free of "
+                          f"${account:,.2f}; a position takes ${need:,.2f}, {why})")
+    size = min(size, cash)
     return {'size': round(size, 2), 'risk_usd': round(size * stop, 2), 'conviction': round(conv, 3)}
 
 
@@ -143,9 +229,14 @@ def replay(trades, cost_pct, risk_pct=None, marks=(), prices=None, now=None, cur
     closes; every curve point carries it too), what is invested,
     realised and unrealised P/L, max drawdown, the position each trade got
     (`sizes`, by watch id) or why it got none (`skipped`), and - unless
-    curve=False - the points of its equity curve.
+    curve=False - the points of its equity curve. An open trade has the size
+    recorded when it opened, a closed one the size today's rules give it. Trades from before
+    PAPER_ACCOUNT_SINCE aren't in it at all: no size, no reason, only listed
+    in `before`.
     """
     s = settings(risk_pct)
+    since = account_since()
+    before = set()
     now_ts = (now or datetime.datetime.now(datetime.timezone.utc)).timestamp()
 
     # Closes before opens at the same moment (the cash comes back first),
@@ -155,12 +246,17 @@ def replay(trades, cost_pct, risk_pct=None, marks=(), prices=None, now=None, cur
         opened = _epoch(t.get('opened_at'))
         if opened is None or t.get('entry_price') in (None, 0):
             continue
+        if since is not None and opened < since:
+            before.add(t.get('watch_id'))
+            continue
         events.append((opened, 1, 'open', t))
         if t.get('status') == 'CLOSED' and t.get('net_pct') is not None:
             closed = _epoch(t.get('closed_at'))
             if closed is not None:
                 events.append((max(closed, opened), 0, 'close', t))
     for ts, snapshot in marks:
+        if since is not None and ts < since:
+            continue
         events.append((ts, 2, 'mark', snapshot))
     events.sort(key=lambda e: (e[0], e[1]))
 
@@ -204,8 +300,12 @@ def replay(trades, cost_pct, risk_pct=None, marks=(), prices=None, now=None, cur
         t = item
         wid = t.get('watch_id')
         if kind == 'open':
-            got = position_size(s['budget'] + realised, cash, t.get('stop_pct'),
-                                t.get('confidence'), t.get('impact'), s)
+            # A live position is a fact, not a decision to make again.
+            if t.get('status') == 'OPEN' and t.get('position_usd'):
+                got = {'size': t['position_usd']}
+            else:
+                got = position_size(s['budget'] + round(realised, 2), cash, t.get('stop_pct'),
+                                    t.get('confidence'), t.get('impact'), s)
             if got['size'] is None:
                 skipped[wid] = got['reason']
                 continue
@@ -269,5 +369,8 @@ def replay(trades, cost_pct, risk_pct=None, marks=(), prices=None, now=None, cur
         # Each closed trade's return after the costs above, by watch id.
         'nets': nets,
         'skipped': skipped,
+        'before': before,
+        # When it starts, as set ("" for the whole ledger).
+        'since': config.PAPER_ACCOUNT_SINCE if since is not None else "",
         'curve': points,
     }

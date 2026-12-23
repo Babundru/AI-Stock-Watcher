@@ -225,16 +225,20 @@ before the request moves to the next model - hosted APIs fail transiently,
 and a retry is cheaper than sending the whole scan to a pricier fallback.
 A call that came back is already paid for, so it is never repeated: a
 reply that merely isn't JSON moves that one request straight on. No model
-is ever benched or disabled - every request starts again at the preferred
-model, so one passing error doesn't cost a fallback's tokens for the next
-5 minutes. `AnalysisUnavailable` is raised only when every model has
+is benched for a passing error - every request starts again at the preferred
+model, so one doesn't cost a fallback's tokens for the next 5 minutes. The
+exception (Dec 2026) is a model the provider doesn't have, a 404
+`model_not_found`: it is skipped for 24 hours (`cloud_providers.usable`, in
+memory on the provider object, so a restart or a saved setting tries it
+again), said once on stdout, by the scan, the triage, the panel and the
+weekly review alike. The last remaining model is always called. `AnalysisUnavailable` is raised only when every model has
 failed. Mind the price of what you list second: it runs whenever the
 first model fails twice in a row.
 
 ### Headline triage (`CLOUD_HEADLINE_TRIAGE`, on; Dec 2026)
 
 Before the full prompt (~2,000-2,800 tokens), `CloudAnalyzer._triage` asks
-the first model of the list a short question - `llm_prompts.
+the first (usable) model of the list a short question - `llm_prompts.
 build_triage_prompt`: the headline and up to 400 characters of the feed's
 summary, never the scraped page, ~500 tokens - whether the item could be a
 stock-moving event. Only `{"relevant": false}` stops the article (logged as

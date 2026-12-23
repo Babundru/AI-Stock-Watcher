@@ -169,6 +169,40 @@ def _is_transient(kind):
     return False
 
 
+# How long a model the provider says it doesn't have (a 404 model_not_found: a
+# mistyped name, or one withdrawn) is left out for. Until strategy v12 it was
+# called again, and failed again, for every article. Kept on the provider
+# object, so in memory only: a restart or a saved setting tries it afresh.
+MISSING_MODEL_SECONDS = 24 * 3600
+
+
+def _says_model_missing(status, message):
+    """Whether an API error means "no such model" - and not some other 404,
+    like a wrong base URL."""
+    if status != 404:
+        return False
+    text = str(message or '').lower()
+    return 'model_not_found' in text or (
+        'model' in text and any(s in text for s in ('not found', 'not_found', 'does not exist')))
+
+
+def missing_since(provider):
+    """BaseCloudProvider.missing_since, or None for an object without one."""
+    check = getattr(provider, 'missing_since', None)
+    since = check() if callable(check) else None
+    return since if isinstance(since, (int, float)) else None
+
+
+def usable(providers):
+    """The (model, provider) pairs worth calling: all but the models the
+    provider said it doesn't have (MISSING_MODEL_SECONDS). When that leaves
+    none, the one that went missing last is kept, so there is always a model
+    to ask."""
+    providers = list(providers or [])
+    alive = [p for p in providers if missing_since(p[1]) is None]
+    return alive or sorted(providers, key=lambda p: missing_since(p[1]))[-1:]
+
+
 def complete_retrying(provider, prompt, system=None, retries=None, log=None):
     """provider.complete(), tried once more (SAME_MODEL_RETRIES) when it
     failed transiently and the thread's budget leaves room for another
@@ -214,6 +248,31 @@ class BaseCloudProvider:
         self.model = model
         self.base_url = base_url or None
         self.log_callback = log_callback
+        self._missing_since = None
+
+    def missing_since(self):
+        """When (time.monotonic) the provider last said it has no such model,
+        or None - never, or longer ago than MISSING_MODEL_SECONDS."""
+        since = self._missing_since
+        if since is None or time.monotonic() - since >= MISSING_MODEL_SECONDS:
+            return None
+        return since
+
+    def _status_error(self, status, message, detail=None):
+        """An API error response. "No such model" also takes the model out
+        of use (see `usable`), said once on stdout rather than per article."""
+        text = f"Cloud AI Error ({status}): {message}"
+        if _says_model_missing(status, f"{message} {detail or ''}") and self.missing_since() is None:
+            self._missing_since = time.monotonic()
+            _note_failure(f"status {status}")
+            note = (f"Cloud AI: the provider has no model {self.model!r} (404) - it is skipped for "
+                    f"{MISSING_MODEL_SECONDS // 3600} hours while another model is configured")
+            if self.log_callback:
+                self._log(text)
+                self._log(note)
+            print(note, flush=True)
+            return
+        self._error(f"status {status}", text)
 
     def _log(self, msg):
         # Only print when nobody else is collecting this. Under server.py the
@@ -303,8 +362,7 @@ class AnthropicProvider(BaseCloudProvider):
         except anthropic.RateLimitError as e:
             self._error("rate", f"Cloud AI Error: rate limited ({e}).")
         except anthropic.APIStatusError as e:
-            self._error(f"status {e.status_code}",
-                        f"Cloud AI Error ({e.status_code}): {e.message}")
+            self._status_error(e.status_code, e.message, getattr(e, 'body', None))
         except anthropic.APITimeoutError:
             self._error("timeout", "Cloud AI Error: the request timed out.")
         except anthropic.APIConnectionError as e:
@@ -359,8 +417,7 @@ class OpenAIProvider(BaseCloudProvider):
         except openai.RateLimitError as e:
             self._error("rate", f"Cloud AI Error: rate limited ({e}).")
         except openai.APIStatusError as e:
-            self._error(f"status {e.status_code}",
-                        f"Cloud AI Error ({e.status_code}): {e.message}")
+            self._status_error(e.status_code, e.message, getattr(e, 'body', None))
         except openai.APITimeoutError:
             self._error("timeout", "Cloud AI Error: the request timed out.")
         except openai.APIConnectionError as e:
@@ -407,6 +464,10 @@ class RouteraProvider(BaseCloudProvider):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._delegate = None
+
+    def missing_since(self):
+        # The delegate makes the calls, so it is the one that is told.
+        return self._delegate.missing_since() if self._delegate else None
 
     def _build_delegate(self):
         if self.model.startswith("anthropic/"):

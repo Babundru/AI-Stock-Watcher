@@ -124,6 +124,7 @@ main.py              StockAppBackend - the scan loop, orchestrates everything be
 ├── portfolio_manager.py  Holdings (data/portfolio.json)
 ├── watch_manager.py       Long/short exit watches opened after an alert (data/watches.json)
 ├── strategy.py            Entry and exit rules, pure functions (plan_trade, update_exit)
+├── company_match.py       Is the ticker really the story's company? (rule 'wrong_company')
 ├── paper_trader.py        Paper-trading ledger of every watch's round trip (data/paper_trades.json)
 │   └── paper_account.py     The ledger replayed as a $ account per risk level: sizing, cash, graphs
 ├── broker.py              The paper trades mirrored on an IBKR paper account, real fills vs simulated (data/broker_orders.json)

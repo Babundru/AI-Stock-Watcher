@@ -24,9 +24,9 @@ stock's normal daily range (14-day ATR):
     source_manager.article_trust) needs the price to have confirmed it
     already, by at least CONFIRM_ATR_MULT daily ranges its way.
   * Capped: the news pins the stock to a set price (a cash takeover's
-    target), so there is nothing left to ride - unless config.MERGER_ARB,
-    which holds a long in the target for a raised or rival bid instead
-    (_merger_arb).
+    target), so there is nothing left to ride - unless config.MERGER_ARB
+    (off since v12) holds a long in the target for a raised or rival bid
+    instead (_merger_arb).
   * Reported: the headline itself reports the move ("jumps 30%") by at
     least REPORTED_MOVE_MAX_PCT - by the time a feed says so the move is
     done. Not applied to M&A, where a bid can still be raised or topped.
@@ -35,6 +35,10 @@ stock's normal daily range (14-day ATR):
     MIN_MOVE_ATR_MULT daily ranges. Until v4 it had to reach
     MIN_REWARD_RISK x the stop, i.e. 1.8 daily ranges, which turned down
     most HIGH-impact stories on anything livelier than a mega-cap.
+  * Volatility (longs only): the stock's daily range has to be between
+    ENTRY_MIN_ATR_PCT and ENTRY_MAX_ATR_PCT (volatility_problem). Checked
+    by main.py after every other refusal but the account's, so the results
+    of the other rules' refusals keep meaning what they did.
 
 A refused signal is still followed as if it had been traded
 (shadow_trades.py), so each rule's refusals can be judged.
@@ -112,7 +116,18 @@ import markets
 # the source of every big winner. The entry and exit rules are v10's; the
 # version marks the change of news flow, so v11's trades aren't pooled with
 # v10's.
-STRATEGY_VERSION = "v11"
+# v12 (Dec 2026, from the ledger, and for a ~$214 account): takeover targets
+# are no longer held as merger arbitrage (config.MERGER_ARB off - they tied up
+# the cash), longs only on stocks with a 2.5-6% daily range (rule
+# 'volatility'), an intraday long inside that band is held for DAYS instead of
+# refused, HIGH shorts are traded but not under $5 a share ('short_price'),
+# and an analysis whose ticker belongs to another company is refused
+# ('wrong_company'). A small account's positions are raised to the smallest
+# size the fees allow (paper_account.position_size), and no half is sold at
+# the target where a third fee would cost too much. Fixed: a stop that
+# tightened between two bars could "fill" at a level the stock never traded
+# at (update_exit_bar) - v9-v11's stop-outs are flattered by it.
+STRATEGY_VERSION = "v12"
 LEGACY_STRATEGY = "v1"
 
 # Normal daily range assumed for a stock whose ATR couldn't be worked out.
@@ -326,6 +341,55 @@ def news_move(direction, context):
     return {'pct': -move if direction == SHORT else move, 'from': since, 'market_pct': market}
 
 
+def in_volatility_band(atr_pct):
+    """Whether a stock's normal daily range (14-day ATR, a fraction) lies
+    within [ENTRY_MIN_ATR_PCT, ENTRY_MAX_ATR_PCT], either of which 0 turns
+    off. None when the range is unknown."""
+    if not atr_pct:
+        return None
+    low, high = config.ENTRY_MIN_ATR_PCT, config.ENTRY_MAX_ATR_PCT
+    return not ((low and atr_pct < low) or (high and atr_pct > high))
+
+
+def volatility_problem(direction, plan):
+    """Why a long on a stock this calm or this jumpy is not opened:
+    (rule, reason), or None. `plan` is plan_trade's. Not applied to shorts,
+    to merger arbitrage (a stock pinned under a bid is calm by nature), or to
+    a stock whose daily range is unknown."""
+    atr = plan.get('atr_pct')
+    if (direction != LONG or plan.get('mode') == MERGER_ARB_MODE
+            or in_volatility_band(atr) is not False):
+        return None
+    low, high = config.ENTRY_MIN_ATR_PCT, config.ENTRY_MAX_ATR_PCT
+    if low and atr < low:
+        return 'volatility', (f"its normal daily range is {atr * 100:.1f}%, under the "
+                              f"{low * 100:.1f}% a long needs - too calm to move enough")
+    return 'volatility', (f"its normal daily range is {atr * 100:.1f}%, over the "
+                          f"{high * 100:.1f}% allowed for a long - too erratic")
+
+
+def short_price_problem(direction, price_usd):
+    """Why a short on a stock priced at `price_usd` (rough dollars,
+    costs.approx_usd; None when unknown) is not opened: (rule, reason), or
+    None."""
+    floor = config.SHORT_MIN_PRICE_USD
+    if direction != SHORT or not floor or price_usd is None or price_usd >= floor:
+        return None
+    return 'short_price', (f"shorts need a share price of at least ${floor:,.2f} "
+                           f"(it is ~${price_usd:,.2f})")
+
+
+def takes_half(size):
+    """Whether a position of `size` dollars sells half at its target
+    (config.TAKE_HALF_AT_TARGET). That is a third order, so not where three
+    orders' fixed fees would cost more than PAPER_MAX_FEE_PCT of it. A size
+    that isn't known (no paper account) doesn't count against it."""
+    if not (config.LET_WINNERS_RUN and config.TAKE_HALF_AT_TARGET):
+        return False
+    limit = float(config.PAPER_MAX_FEE_PCT or 0)
+    return not limit or costs.fixed_fees_pct(size, orders=3) <= limit + 1e-9
+
+
 def _first_day_mult():
     mult = config.FIRST_DAY_STOP_MULT
     return mult if mult and mult > 1 else 1.0
@@ -344,7 +408,7 @@ def plan_trade(direction, impact, expected_pct, context, needs_confirmation=Fals
     in while its market was shut and is being judged at the next session.
 
     Returns a dict with 'ok'; when not ok, the 'rule' that refused it and a
-    readable 'reason'. The sizing is filled in either way, so a refused
+    readable 'reason'. A 'horizon' in it replaces the analysis's own. The sizing is filled in either way, so a refused
     signal can still be followed as a skipped trade (shadow_trades.py).
     """
     atr = (context or {}).get('atr_pct')
@@ -399,9 +463,15 @@ def plan_trade(direction, impact, expected_pct, context, needs_confirmation=Fals
                                 f"the news is in the price")
     # Stories the model expects to play out within the session averaged
     # -0.4% (Oct 2026 review): too little time for a move to beat the costs.
+    # A long on a stock lively enough to trade (in_volatility_band) is held
+    # over DAYS instead of being refused (strategy v12).
     if config.SKIP_INTRADAY and (horizon or '').upper() == 'INTRADAY':
-        return skip('intraday', "an intraday story - its effect is expected to fade within the "
-                                "session, too soon to beat the costs")
+        if (direction == LONG and config.INTRADAY_IN_BAND_AS_DAYS
+                and in_volatility_band(atr)):
+            plan['horizon'] = 'DAYS'
+        else:
+            return skip('intraday', "an intraday story - its effect is expected to fade within the "
+                                    "session, too soon to beat the costs")
     # Out-of-hours news bought at the next open: for these types the gap
     # is the reaction, and buying after it bought the top (C7 follow-up).
     if queued and (event_type or '').upper() in config.queued_skip_event_types():
@@ -743,6 +813,12 @@ def update_exit_bar(watch, bar, cost_pct=0.0, when=None):
     is checked against the bar's worst price before the bar's best price is
     allowed to ratchet it - the pessimistic reading. A stop raised by the
     bar's best price is then checked against its close, which came after.
+
+    The stop checked first is the one in force when the bar opened: the
+    first-day distance gives way to the settled one between two sessions
+    (stop_distance), so the stored level can be out of date by then. A stop
+    the whole bar traded beyond never filled at its own level; that exit is
+    booked at the bar's open.
     """
     o, h, l, c = bar
     direction = watch.get('direction', LONG)
@@ -750,10 +826,13 @@ def update_exit_bar(watch, bar, cost_pct=0.0, when=None):
     worst_px, best_px = (h, l) if direction == SHORT else (l, h)
     g_open = pct_move(direction, entry, o)
     g_worst = pct_move(direction, entry, worst_px)
-    distance = watch.get('stop_pct') or max_stop_pct()
+    g_best = pct_move(direction, entry, best_px)
     stop = watch.get('stop_gain')
-    if stop is None:
-        stop = -distance
+    trail = round((watch.get('peak_gain') or 0.0) - stop_distance(watch, when), 6)
+    if stop is None or trail > stop:
+        stop = trail
+        watch['stop_gain'] = stop
+        watch['stop_loss_price'] = round(price_at_gain(direction, entry, stop), 4)
     target = watch.get('target_pct') or DEFAULT_TARGET_PCT
 
     def done(reason, gain):
@@ -765,17 +844,18 @@ def update_exit_bar(watch, bar, cost_pct=0.0, when=None):
         return done('target_hit', g_open)
     if g_worst <= stop:
         return done(_stop_reason(stop), stop)
-    if not watch.get('let_run') and pct_move(direction, entry, best_px) >= target:
+    if not watch.get('let_run') and g_best >= target:
         watch['peak_gain'] = round(max(watch.get('peak_gain') or 0.0, target), 6)
         return done('target_hit', target)
 
     reason, reached = update_exit(watch, best_px, cost_pct, when)
-    if reason:
-        # Only possible through the ratchet just applied - the best price
-        # itself is above any stop it sets.
-        stop = watch['stop_gain']
-        return reason, round(price_at_gain(direction, entry, stop), 6), reached
     stop = watch['stop_gain']
-    if pct_move(direction, entry, c) <= stop:
-        return _stop_reason(stop), round(price_at_gain(direction, entry, stop), 6), reached
+    if not reason and pct_move(direction, entry, c) <= stop:
+        reason = _stop_reason(stop)
+    if reason:
+        # A stop this bar's best price raised was crossed on the way from
+        # there to the close. One raised past the best price itself (a cost
+        # or break-even setting changed since the last bar) never traded.
+        gain = stop if g_best >= stop else g_open
+        return reason, round(price_at_gain(direction, entry, gain), 6), reached
     return None, None, reached

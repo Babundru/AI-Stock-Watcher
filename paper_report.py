@@ -35,8 +35,7 @@ def print_triage():
     t = triage_log.summary()
     if not t['skipped']:
         return
-    print(f"
-  Headline triage - {t['skipped']} articles turned away (newest "
+    print(f"\n  Headline triage - {t['skipped']} articles turned away (newest "
           f"{triage_log.MAX_RECORDS} kept), {t['audited']} of them analysed in full as a check:")
     if t['audited']:
         print(f"    {t['relevant']} the full analysis called relevant, {t['missed']} at an "
@@ -177,7 +176,7 @@ def main():
         print(f"    {acct['risk_pct'] * 100:.1f}% risk   ${acct['budget']:,.0f} → "
               f"${acct['equity']:,.2f}  ({pct(acct['total_return'])}), "
               f"max drawdown -{acct['max_drawdown'] * 100:.2f}%, "
-              f"{acct['taken']} taken, {acct['skipped_cash']} skipped for cash{flag}")
+              f"{acct['taken']} taken, {acct['skipped_cash']} not affordable{flag}")
 
     for label, key in (("By strategy version", "by_strategy"),
                        ("By mode", "by_mode"),

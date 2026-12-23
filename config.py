@@ -1,3 +1,4 @@
+import datetime
 import os
 
 # How far back to consider an article "fresh", in minutes.
@@ -208,15 +209,21 @@ PAPER_COST_PCT = 0.002
 # account takes plenty of small positions. 0 turns it off. See costs.py.
 PAPER_FEE_PER_ORDER = 1.0
 
-# Currency conversion on a stock not priced in dollars (anything not on a
-# US exchange), as a fraction, charged on the way in and again on the way
-# out. 0.0025 = 0.25% each way, a typical retail figure; 0 for an account
-# that holds the currency already.
+# Currency conversion on a stock not priced in the account's own currency
+# (PAPER_HOME_CURRENCY), as a fraction, charged on the way in and again on the way
+# out. 0.0025 = 0.25% each way, a typical retail figure; 0 turns it off.
 PAPER_FX_FEE_PCT = 0.0025
+
+# The currency the account is held in ("USD", "EUR", "GBP"...): the
+# conversion fee above is charged on listings priced in any other one, so a
+# euro account pays it on US stocks and not on Frankfurt or Paris. Only the
+# fee depends on it - the budget, sizes and results stay in dollars.
+PAPER_HOME_CURRENCY = "USD"
 
 # A position whose fixed fees (PAPER_FEE_PER_ORDER, both orders) would cost
 # more than this fraction of it is not opened: the fee is a loss it starts
-# with. 0.02 = 2% - with a $1 fee, positions under $100 are refused.
+# with. 0.02 = 2% - with a $1 fee, no position is under $100. A small
+# account's positions are raised to that size where PAPER_MAX_RISK_PCT allows.
 PAPER_MAX_FEE_PCT = 0.02
 
 # Ticker priced alongside each trade to record what the market did over the
@@ -258,6 +265,24 @@ PAPER_RISK_PCT = 0.01
 # Lowering it fits more positions into the same cash (the budget doesn't:
 # sizes scale with it). Editable from the dashboard's Settings.
 PAPER_MAX_POSITION_PCT = 0.25
+
+# A small account's risk-sized position is often below the smallest size
+# PAPER_MAX_FEE_PCT allows ($100 with a $1 fee): on $214, 1% risk is a $27
+# position. It is then raised to that size - past PAPER_MAX_POSITION_PCT if
+# need be - as long as the cash covers it and the loss at its stop stays
+# within this fraction of the account; otherwise it is refused. 0 never
+# raises a position. Replaces PAPER_RISK_PCT for those trades, so on $214 a
+# stopped-out trade can cost 6% of the account, not 1%.
+PAPER_MAX_RISK_PCT = 0.06
+
+# The date the account starts, "2026-12-23" (or with a time,
+# "2026-12-23T18:00", Romanian time like the dashboard's): it is replayed, and
+# new positions are sized, from trades opened on or after it only. For
+# starting over with a new PAPER_BUDGET instead of carrying the old trades'
+# profits - and positions still open from before don't use its cash. The
+# trades stay in the ledger and in its statistics. Empty counts them all, and
+# so does a date in the future until it comes.
+PAPER_ACCOUNT_SINCE = ""
 
 # Positions smaller than this are not worth opening; a signal that can only
 # be given less (the cash is nearly all tied up) is refused instead.
@@ -321,7 +346,8 @@ TRAIL_AFTER_TARGET_MULT = 0.5
 # the other half run. Trades gave back most of their gains - an average best
 # point of +8.6% against an average close of +2.2% in the Oct 2026 review -
 # and half banked at the target keeps some of it whatever the rest does.
-# Costs a third order's fixed fee.
+# Costs a third order's fixed fee, so it is left out on a position where three
+# would cost more than PAPER_MAX_FEE_PCT (under $150 with a $1 fee).
 TAKE_HALF_AT_TARGET = True
 
 # Whether exits may only fire during the US regular session (09:30-16:00
@@ -423,7 +449,11 @@ REPORTED_MOVE_MAX_PCT = 0.05
 # post-bid price (a broken deal falls back towards the pre-bid price) and a
 # target at a typical bump, past which the stop trails. Longs only - a short
 # against an agreed deal is not this trade.
-MERGER_ARB = True
+#
+# Off since strategy v12: these positions sit for weeks and tied up all the
+# account's cash, which a small account can't spare. The refusals are followed
+# as skipped trades (rule 'capped'). Positions already open run their course.
+MERGER_ARB = False
 MERGER_ARB_STOP_PCT = 0.05
 MERGER_ARB_TARGET_PCT = 0.05
 
@@ -458,6 +488,19 @@ FIRST_DAY_STOP_MULT = 1.5
 # skipped. They averaged -0.4% a trade in the Oct 2026 review - too little
 # time for the move to beat the costs. Followed as skipped trades either way.
 SKIP_INTRADAY = True
+
+# With SKIP_INTRADAY: a long on such a story is opened after all, held over
+# DAYS, when the stock's daily range is known and inside the band below.
+INTRADAY_IN_BAND_AS_DAYS = True
+
+# The normal daily range (14-day ATR, as a fraction of the price) a stock has
+# to have for a long. The ledger's longs only made money between about 2.5%
+# and 6% (Dec 2026 review), on calmer and on wilder stocks they lost. Rule
+# 'volatility', followed as a skipped
+# trade. 0 turns a side off; an unknown range doesn't count against a stock.
+# Not applied to shorts or merger arbitrage.
+ENTRY_MIN_ATR_PCT = 0.025
+ENTRY_MAX_ATR_PCT = 0.06
 
 # A move the other way is the warning sign: the market reads the story
 # differently. Beyond this many daily ranges against it, the trade is skipped.
@@ -522,8 +565,17 @@ ALLOW_SHORTS = True
 NOTIFY_SHORTS = True
 
 # Shorts carry costs longs don't (borrow/financing) and fight the market's
-# long-run upward drift, so they need a stronger signal than longs do.
-SHORT_MIN_IMPACT = "CRITICAL"
+# long-run upward drift, so this can ask for a stronger signal than longs
+# need. CRITICAL until strategy v12, when the short signals looked good enough
+# to trade the HIGH ones as well. A short refused for it is followed as a
+# skipped trade (rule 'short_impact').
+SHORT_MIN_IMPACT = "HIGH"
+
+# No shorts on a stock under this price, in rough dollars (costs.approx_usd):
+# cheap stocks are hard to borrow and spike hardest against a short. Rule
+# 'short_price', followed as a skipped trade. 0 turns it off; a price or
+# currency that isn't known doesn't count against a stock.
+SHORT_MIN_PRICE_USD = 5.0
 
 # --- REDDIT SOURCES ---
 # Whether subreddits added as custom sources are polled at all. Off by
@@ -685,7 +737,23 @@ def _BOOL(v):
 _INT = lambda v: int(v)
 _FLOAT = lambda v: float(v)
 _IMPACT = lambda v: str(v).upper() if str(v).upper() in IMPACT_LEVELS else MIN_IMPACT
-_SHORT_IMPACT = lambda v: str(v).upper() if str(v).upper() in IMPACT_LEVELS else "CRITICAL"
+_SHORT_IMPACT = lambda v: str(v).upper() if str(v).upper() in IMPACT_LEVELS else "HIGH"
+
+
+def _CURRENCY(v):
+    """A three-letter currency code, "eur" -> "EUR"."""
+    code = str(v).strip().upper()
+    if len(code) != 3 or not code.isalpha():
+        raise ValueError(f"not a currency code: {v!r}")
+    return code
+
+
+def _DATE(v):
+    """An ISO date, or date and time, kept as text; "" for none."""
+    text = str(v or "").strip()
+    if text:
+        datetime.datetime.fromisoformat(text)  # raises ValueError
+    return text
 
 
 def _split_models(value):
@@ -736,16 +804,20 @@ USER_SETTINGS = {
     "MIN_CONFIDENCE": _INT,
     "REPORTED_MOVE_MAX_PCT": _FLOAT,
     "MERGER_ARB": _BOOL,
+    "ENTRY_MIN_ATR_PCT": _FLOAT,
+    "ENTRY_MAX_ATR_PCT": _FLOAT,
     "ENTRY_DELAY_AFTER_OPEN_MIN": _INT,
     "ENTRY_WAIT_FOR_SESSION": _BOOL,
     "QUEUED_SKIP_EVENT_TYPES": _STR,
     "FIRST_DAY_STOP_MULT": _FLOAT,
     "TIGHT_STOP_PCT": _FLOAT,
     "SKIP_INTRADAY": _BOOL,
+    "INTRADAY_IN_BAND_AS_DAYS": _BOOL,
     "MAX_OPEN_POSITIONS": _INT,
     "ALLOW_SHORTS": _BOOL,
     "NOTIFY_SHORTS": _BOOL,
     "SHORT_MIN_IMPACT": _SHORT_IMPACT,
+    "SHORT_MIN_PRICE_USD": _FLOAT,
     "REDDIT_ENABLED": _BOOL,
     "REDDIT_COMMENTS_PER_POST": _INT,
     "REDDIT_COMMENT_DELAY_MIN": _INT,
@@ -767,6 +839,9 @@ USER_SETTINGS = {
     "PAPER_BUDGET": _FLOAT,
     "PAPER_RISK_PCT": _FLOAT,
     "PAPER_MAX_POSITION_PCT": _FLOAT,
+    "PAPER_MAX_RISK_PCT": _FLOAT,
+    "PAPER_ACCOUNT_SINCE": _DATE,
+    "PAPER_HOME_CURRENCY": _CURRENCY,
     "PAPER_FEE_PER_ORDER": _FLOAT,
     "PAPER_FX_FEE_PCT": _FLOAT,
     "PAPER_MAX_FEE_PCT": _FLOAT,
@@ -781,7 +856,7 @@ USER_SETTINGS = {
 # name or thread count in the dialog means "leave the default", not "none".
 _KEEP_DEFAULT_IF_BLANK = {"LOCAL_MODEL_NAME", "OLLAMA_NUM_THREADS", "OLLAMA_NUM_CTX",
                           "OLLAMA_URL", "CLOUD_AI_PROVIDER", "CLOUD_AI_MODEL",
-                          "IBKR_HOST", "IBKR_PORT", "IBKR_CLIENT_ID"}
+                          "IBKR_HOST", "IBKR_PORT", "IBKR_CLIENT_ID", "PAPER_HOME_CURRENCY"}
 
 # The shipped defaults, captured before the file is applied, so a key that
 # is later removed from the file (or blanked) falls back to them.

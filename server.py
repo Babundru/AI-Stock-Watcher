@@ -37,9 +37,11 @@ from flask import Flask, jsonify, request, send_from_directory
 
 import alert_history
 import config
+import paper_account
 from broker import is_paper_account
 import strategy
 from cloud_providers import PROVIDERS
+from costs import APPROX_USD_PER_UNIT
 from local_time import now_local
 from main import SellRefused, StockAppBackend
 from portfolio_manager import PortfolioManager
@@ -191,8 +193,9 @@ _SETTINGS_PUBLIC = (
     "USE_LOCAL_LLM", "LOCAL_MODEL_NAME", "OLLAMA_NUM_THREADS", "OLLAMA_URL",
     "PAPER_COST_PCT", "PAPER_BUDGET", "PAPER_RISK_PCT", "PAPER_MAX_POSITION_PCT",
     "PAPER_FEE_PER_ORDER", "PAPER_FX_FEE_PCT",
+    "PAPER_MAX_RISK_PCT", "PAPER_HOME_CURRENCY", "PAPER_ACCOUNT_SINCE",
     "DASHBOARD_USERNAME",
-    "ALLOW_SHORTS", "NOTIFY_SHORTS", "SHORT_MIN_IMPACT",
+    "ALLOW_SHORTS", "NOTIFY_SHORTS", "SHORT_MIN_IMPACT", "SHORT_MIN_PRICE_USD",
     "MIN_CONFIDENCE", "LET_WINNERS_RUN",
     "MAX_OPEN_POSITIONS", "STOP_ATR_MULT",
     "REDDIT_ENABLED", "REDDIT_COMMENTS_PER_POST", "REDDIT_COMMENT_DELAY_MIN", "REDDIT_CAN_TRADE",
@@ -250,6 +253,24 @@ def api_settings():
                 return jsonify({"error": "PAPER_RISK_PCT must be between 0.1% and 5%"}), 400
             if "PAPER_MAX_POSITION_PCT" in updates and not (0.01 <= float(updates["PAPER_MAX_POSITION_PCT"]) <= 1):
                 return jsonify({"error": "PAPER_MAX_POSITION_PCT must be between 1% and 100%"}), 400
+            if "PAPER_MAX_RISK_PCT" in updates and not (0 <= float(updates["PAPER_MAX_RISK_PCT"]) <= 0.25):
+                return jsonify({"error": "PAPER_MAX_RISK_PCT must be between 0% and 25%"}), 400
+            if "PAPER_HOME_CURRENCY" in updates:
+                currency = str(updates["PAPER_HOME_CURRENCY"] or "").strip().upper()
+                if currency not in APPROX_USD_PER_UNIT:
+                    return jsonify({"error": f"PAPER_HOME_CURRENCY must be one of "
+                                             f"{', '.join(APPROX_USD_PER_UNIT)}"}), 400
+            if updates.get("PAPER_ACCOUNT_SINCE"):
+                try:
+                    since = paper_account.start_time(updates["PAPER_ACCOUNT_SINCE"])
+                except ValueError:
+                    return jsonify({"error": "PAPER_ACCOUNT_SINCE must be a date like 2026-12-23, "
+                                             "or empty"}), 400
+                # Until it came no trade would count, or use any cash.
+                if since > time.time():
+                    return jsonify({"error": "PAPER_ACCOUNT_SINCE can't be in the future"}), 400
+            if "SHORT_MIN_PRICE_USD" in updates and not (0 <= float(updates["SHORT_MIN_PRICE_USD"]) <= 1000):
+                return jsonify({"error": "SHORT_MIN_PRICE_USD must be between 0 and 1000"}), 400
             if "MIN_CONFIDENCE" in updates and not (0 <= int(updates["MIN_CONFIDENCE"]) <= 100):
                 return jsonify({"error": "MIN_CONFIDENCE must be between 0 and 100"}), 400
             # Capped for the 1GB VM: every open position is priced on every

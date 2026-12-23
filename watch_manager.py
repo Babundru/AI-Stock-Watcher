@@ -127,9 +127,9 @@ class WatchManager:
             # later doesn't rewrite how an existing position is managed.
             "let_run": bool(strategy.config.LET_WINNERS_RUN),
             # Sell half at the target and let the rest run (strategy v9,
-            # config.TAKE_HALF_AT_TARGET) - captured at open like let_run.
-            "take_half": bool(strategy.config.LET_WINNERS_RUN
-                              and strategy.config.TAKE_HALF_AT_TARGET),
+            # config.TAKE_HALF_AT_TARGET) - captured at open like let_run,
+            # and only where the position's size is worth a third fee.
+            "take_half": strategy.takes_half((extra or {}).get('position_usd')),
             "trailing": False,
             "impact": impact,
             "horizon": horizon,

@@ -543,7 +543,8 @@ def _intraday_bars(tickers):
 def fetch_quote(ticker):
     """Yahoo's quote for one ticker, for turning a last trade into a fill
     (fills.py): {'bid', 'ask', 'market_cap', 'currency', 'delay_min'}, each
-    None when Yahoo has nothing - or {} if the request failed.
+    None when Yahoo has nothing - or {} if the request failed. And 'names' and
+    'about', the company behind the ticker (company_match.py).
 
     The quote summary is the heaviest call yfinance makes, so this is only
     for the moment a position opens or closes (a few a day), never the
@@ -578,6 +579,11 @@ def fetch_quote(ticker):
         'market_cap': num('marketCap'),
         'currency': info.get('currency'),
         'delay_min': num('exchangeDataDelayedBy') or 0,
+        # Who Yahoo says this is, for company_match.mismatch.
+        'names': [info.get('longName'), info.get('shortName'), info.get('prevName')],
+        # Empty without a description: an address alone doesn't tell enough.
+        'about': (' '.join(str(info[key]) for key in ('longBusinessSummary', 'website')
+                           if info.get(key)) if info.get('longBusinessSummary') else ''),
     }
 
 

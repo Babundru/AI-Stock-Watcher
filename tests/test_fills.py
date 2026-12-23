@@ -178,7 +178,7 @@ class DecideTradeFillTest(unittest.TestCase):
                                       ENTRY_MAX_SPREAD_PCT=0.015, ALLOW_SHORTS=True,
                                       MAX_OPEN_POSITIONS=20, PAPER_FEE_PER_ORDER=0.0, PAPER_FX_FEE_PCT=0.0, PAPER_MAX_FEE_PCT=0.0,
                                       FIRST_DAY_STOP_MULT=1.0, ENTRY_DELAY_AFTER_OPEN_MIN=0,
-                                      ENTRY_WAIT_FOR_SESSION=False)
+                                      ENTRY_WAIT_FOR_SESSION=False, ENTRY_MIN_ATR_PCT=0.0)
         patcher.start()
         self.addCleanup(patcher.stop)
         tmp = tempfile.TemporaryDirectory()

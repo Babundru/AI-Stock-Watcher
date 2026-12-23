@@ -384,10 +384,12 @@ the last trade, however old - compare them with v6, don't pool them.
 
 Set your broker's charges in `config.py` (or Settings): `PAPER_FEE_PER_ORDER`
 (a fixed fee per order, in dollars), `PAPER_FX_FEE_PCT` (currency conversion,
-each way, on anything not listed in the US) and `PAPER_COST_PCT` (any other
+each way, on anything not priced in your account's `PAPER_HOME_CURRENCY`) and `PAPER_COST_PCT` (any other
 percentage cost - commission, overnight financing, a CFD markup). A fixed fee
-weighs most on small positions, so a position whose fees would cost more than
-`PAPER_MAX_FEE_PCT` of it isn't opened.
+weighs most on small positions, so none is opened whose fees would cost more
+than `PAPER_MAX_FEE_PCT` of it: a small account's positions are raised to the
+smallest size that passes, if the loss at the stop stays within
+`PAPER_MAX_RISK_PCT` of the account.
 
 **Stops work like stop orders.** Every 1-minute bar between two watch checks
 is checked, so a dip through the stop that recovered before the check still
@@ -450,7 +452,10 @@ Edit `config.py`:
 | `PAPER_TRADING` | `True` | Record every alert's profit/loss to `data/paper_trades.json` |
 | `PAPER_COST_PCT` | `0.002` | Round-trip percentage cost on top of the bid-ask spread and fees (commission, financing), subtracted from every trade |
 | `PAPER_FEE_PER_ORDER` | `1.0` | Broker's fixed fee per order, in dollars; paid opening and closing |
-| `PAPER_FX_FEE_PCT` | `0.0025` | Currency conversion each way on a non-US listing |
+| `PAPER_FX_FEE_PCT` | `0.0025` | Currency conversion each way on a listing not priced in `PAPER_HOME_CURRENCY` |
+| `PAPER_HOME_CURRENCY` | `USD` | The currency your account is held in; only decides which stocks pay the conversion. Amounts stay in dollars |
+| `PAPER_ACCOUNT_SINCE` | empty | Date the paper account starts: only trades opened from then on count in it. Empty = all |
+| `PAPER_MAX_RISK_PCT` | `0.06` | Most of the account a position raised to the smallest size worth its fees may lose at its stop |
 | `PAPER_MAX_FEE_PCT` | `0.02` | Positions whose fixed fees would cost more than this fraction of them aren't opened |
 | `NO_PRICE_CLOSE_SESSIONS` | `2` | Sessions without any price after which a position closes at its last one |
 | `ENTRY_MAX_SPREAD_PCT` | `0.015` | Widest bid-ask spread a position may open across |
@@ -469,7 +474,10 @@ Edit `config.py`:
 | `MAX_SHADOW_POSITIONS` | `20` | Skipped trades followed at once, to judge the entry rules |
 | `ALLOW_SHORTS` | `True` | Open (and paper-trade) short positions on negative news |
 | `NOTIFY_SHORTS` | `True` | Phone notifications for short setups and their buy-back signals |
-| `SHORT_MIN_IMPACT` | `CRITICAL` | Weakest impact that may open a short |
+| `SHORT_MIN_IMPACT` | `HIGH` | Weakest impact that may open a short |
+| `SHORT_MIN_PRICE_USD` | `5.0` | No shorts on stocks cheaper than this (rough dollars); `0` = off |
+| `ENTRY_MIN_ATR_PCT` / `ENTRY_MAX_ATR_PCT` | `0.025` / `0.06` | Normal daily range a stock must have for a long; `0` turns a side off |
+| `INTRADAY_IN_BAND_AS_DAYS` | `True` | Trade an intraday story over DAYS when the stock is inside that range, instead of skipping it |
 
 How positions are opened and closed is described in `strategy.py` and
 `handoff/portfolio_and_notifications.md`.
